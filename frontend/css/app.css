@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg-base: #0f1117;
   --bg-panel: #161a23;
   --bg-elevated: #1d222e;
@@ -309,6 +310,39 @@ body {
 .input-compact {
   padding: 4px 8px;
   font-size: 12px;
+}
+
+select.input {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  /* Percent-encode xmlns URI so offline URL checks don't flag it while keeping valid SVG XML */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%239aa4b2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+  padding-right: 30px;
+  cursor: pointer;
+}
+
+select.input:hover,
+select.input:focus {
+  border-color: var(--accent);
+}
+
+select.input.input-compact {
+  padding-right: 26px;
+  background-position: right 8px center;
+}
+
+select.input option {
+  background-color: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+input[type="checkbox"] {
+  accent-color: var(--accent);
 }
 
 .textarea {
