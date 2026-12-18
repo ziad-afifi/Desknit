@@ -1,0 +1,1240 @@
+import { LogViewer } from "/js/logs.js";
+
+const VALID_CATEGORIES = [
+  "container",
+  "frontend",
+  "backend",
+  "tests",
+  "preview",
+  "seeder",
+  "custom",
+];
+const ACTIVE_STATES = new Set(["STARTING", "RUNNING"]);
+const TELEMETRY_INTERVAL_MS = 2000;
+const STATUS_RECONNECT_BASE_MS = 1000;
+const STATUS_RECONNECT_MAX_MS = 8000;
+const TOAST_DURATION_MS = 4000;
+
+const state = {
+  sections: [],
+  runtimes: new Map(),
+  selectedActionId: null,
+  statusWs: null,
+  statusReconnectAttempts: 0,
+  statusReconnectTimer: null,
+  confirmCallback: null,
+  importDraft: null,
+};
+
+const el = {};
+let logViewer = null;
+
+function cacheElements() {
+  el.telemetryCpu = document.getElementById("telemetry-cpu");
+  el.telemetryRam = document.getElementById("telemetry-ram");
+  el.telemetryTemp = document.getElementById("telemetry-temp");
+  el.btnNewSection = document.getElementById("btn-new-section");
+  el.btnImportRepo = document.getElementById("btn-import-repo");
+  el.sectionsContainer = document.getElementById("sections-container");
+
+  el.logTabs = document.getElementById("log-tabs");
+  el.logActionName = document.getElementById("log-action-name");
+  el.logActionStatus = document.getElementById("log-action-status");
+  el.logFilter = document.getElementById("log-filter");
+  el.logAutoScroll = document.getElementById("log-autoscroll");
+  el.btnClearLogs = document.getElementById("btn-clear-logs");
+  el.logViewport = document.getElementById("log-viewport");
+
+  el.sectionModal = document.getElementById("section-modal");
+  el.sectionModalTitle = document.getElementById("section-modal-title");
+  el.sectionForm = document.getElementById("section-form");
+  el.sectionId = document.getElementById("section-id");
+  el.sectionName = document.getElementById("section-name");
+  el.sectionDescription = document.getElementById("section-description");
+
+  el.actionModal = document.getElementById("action-modal");
+  el.actionModalTitle = document.getElementById("action-modal-title");
+  el.actionForm = document.getElementById("action-form");
+  el.actionId = document.getElementById("action-id");
+  el.actionSectionId = document.getElementById("action-section-id");
+  el.actionCategory = document.getElementById("action-category");
+  el.actionName = document.getElementById("action-name");
+  el.actionStartCmd = document.getElementById("action-start-cmd");
+  el.actionStopCmd = document.getElementById("action-stop-cmd");
+  el.actionCwd = document.getElementById("action-cwd");
+  el.btnActionBrowseCwd = document.getElementById("btn-action-browse-cwd");
+  el.actionEnvVars = document.getElementById("action-env-vars");
+  el.actionStatusCmd = document.getElementById("action-status-cmd");
+  el.actionOneShot = document.getElementById("action-one-shot");
+
+  el.importModal = document.getElementById("import-modal");
+  el.importRepoPath = document.getElementById("import-repo-path");
+  el.btnImportBrowse = document.getElementById("btn-import-browse");
+  el.btnImportScan = document.getElementById("btn-import-scan");
+  el.importBrowserHint = document.getElementById("import-browser-hint");
+  el.importPreview = document.getElementById("import-preview");
+  el.importSectionName = document.getElementById("import-section-name");
+  el.importStackBadges = document.getElementById("import-stack-badges");
+  el.importSelectAll = document.getElementById("import-select-all");
+  el.importActionsTbody = document.getElementById("import-actions-tbody");
+  el.btnImportConfirm = document.getElementById("btn-import-confirm");
+
+  el.confirmModal = document.getElementById("confirm-modal");
+  el.confirmMessage = document.getElementById("confirm-modal-message");
+  el.btnConfirmDelete = document.getElementById("btn-confirm-delete");
+
+  el.toastContainer = document.getElementById("toast-container");
+}
+
+function hasNativeFolderPicker() {
+  return Boolean(window.pywebview?.api?.pick_folder);
+}
+
+function showToast(message, type = "info") {
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+  toast.textContent = message;
+  el.toastContainer.appendChild(toast);
+  window.setTimeout(() => {
+    toast.remove();
+  }, TOAST_DURATION_MS);
+}
+
+async function apiRequest(path, options = {}) {
+  const init = {
+    method: options.method || "GET",
+    headers: { ...(options.headers || {}) },
+  };
+  if (options.body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(options.body);
+  }
+
+  const response = await fetch(path, init);
+  let data = null;
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    data = await response.json().catch(() => null);
+  }
+
+  if (!response.ok) {
+    const detail = data?.detail || `${response.status} ${response.statusText}`;
+    throw new Error(detail);
+  }
+  return data;
+}
+
+function getActionById(actionId) {
+  for (const section of state.sections) {
+    for (const action of section.actions || []) {
+      if (action.id === actionId) return action;
+    }
+  }
+  return null;
+}
+
+function getRuntimeState(actionId) {
+  return state.runtimes.get(actionId)?.state || "STOPPED";
+}
+
+function isActionActive(actionId) {
+  return ACTIVE_STATES.has(getRuntimeState(actionId));
+}
+
+function setRuntime(actionId, runtime) {
+  if (!runtime) return;
+  state.runtimes.set(actionId, runtime);
+}
+
+function parseEnvVarsText(text) {
+  const result = {};
+  const lines = String(text ?? "").split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eqIdx = line.indexOf("=");
+    if (eqIdx <= 0) {
+      throw new Error(`Invalid environment variable line: "${line}". Expected KEY=VALUE.`);
+    }
+    const key = line.slice(0, eqIdx).trim();
+    const value = line.slice(eqIdx + 1);
+    result[key] = value;
+  }
+  return result;
+}
+
+function formatEnvVarsText(envVars) {
+  if (!envVars || typeof envVars !== "object") return "";
+  return Object.entries(envVars)
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+}
+
+function openModal(modalEl) {
+  modalEl.classList.remove("hidden");
+}
+
+function closeModal(modalEl) {
+  modalEl.classList.add("hidden");
+}
+
+function openConfirmModal(message, onConfirm) {
+  el.confirmMessage.textContent = message;
+  state.confirmCallback = onConfirm;
+  openModal(el.confirmModal);
+}
+
+/* Telemetry polling */
+function updateTelemetryUI(snapshot) {
+  if (!snapshot) return;
+  const cpu = typeof snapshot.cpu_percent === "number" ? snapshot.cpu_percent.toFixed(1) : "--";
+  const ramUsedGb =
+    typeof snapshot.ram_used_mb === "number" ? (snapshot.ram_used_mb / 1024).toFixed(1) : "--";
+  const ramTotalGb =
+    typeof snapshot.ram_total_mb === "number" ? (snapshot.ram_total_mb / 1024).toFixed(1) : "--";
+  const ramPct =
+    typeof snapshot.ram_percent === "number" ? Math.round(snapshot.ram_percent) : "--";
+  const tempLabel = snapshot.temperature_label || "N/A";
+
+  el.telemetryCpu.textContent = `CPU ${cpu}%`;
+  el.telemetryRam.textContent = `RAM ${ramUsedGb} / ${ramTotalGb} GB (${ramPct}%)`;
+  el.telemetryRam.classList.toggle("telemetry-warn", Boolean(snapshot.ram_warning));
+  el.telemetryTemp.textContent = `Temp ${tempLabel}`;
+}
+
+async function pollTelemetry() {
+  try {
+    const data = await apiRequest("/api/telemetry");
+    updateTelemetryUI(data);
+  } catch {
+    // Keep last known telemetry values if a single poll fails.
+  }
+}
+
+/* Live status WebSocket */
+function buildStatusWsUrl() {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/ws/status`;
+}
+
+function connectStatusWs() {
+  if (state.statusReconnectTimer !== null) {
+    window.clearTimeout(state.statusReconnectTimer);
+    state.statusReconnectTimer = null;
+  }
+
+  let socket;
+  try {
+    socket = new WebSocket(buildStatusWsUrl());
+  } catch {
+    scheduleStatusReconnect();
+    return;
+  }
+  state.statusWs = socket;
+
+  socket.onopen = () => {
+    state.statusReconnectAttempts = 0;
+  };
+
+  socket.onmessage = (event) => {
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+
+    if (payload.type === "snapshot" && payload.statuses) {
+      for (const [key, runtime] of Object.entries(payload.statuses)) {
+        setRuntime(Number(key), runtime);
+      }
+      refreshAllRuntimeUI();
+    } else if (payload.type === "status" && payload.action_id !== undefined) {
+      const actionId = Number(payload.action_id);
+      setRuntime(actionId, payload);
+      refreshActionRuntimeUI(actionId);
+      refreshSectionCounts();
+      renderLogTabs();
+      refreshLogHeader();
+    }
+  };
+
+  socket.onclose = () => {
+    state.statusWs = null;
+    scheduleStatusReconnect();
+  };
+}
+
+function scheduleStatusReconnect() {
+  const delay = Math.min(
+    STATUS_RECONNECT_BASE_MS * 2 ** state.statusReconnectAttempts,
+    STATUS_RECONNECT_MAX_MS
+  );
+  state.statusReconnectAttempts += 1;
+  state.statusReconnectTimer = window.setTimeout(connectStatusWs, delay);
+}
+
+/* Data loading */
+async function loadSections({ preserveSelection = true } = {}) {
+  const sections = await apiRequest("/api/sections");
+  state.sections = sections;
+  for (const section of sections) {
+    for (const action of section.actions || []) {
+      if (action.runtime) {
+        setRuntime(action.id, action.runtime);
+      }
+    }
+  }
+
+  if (preserveSelection && state.selectedActionId !== null && !getActionById(state.selectedActionId)) {
+    state.selectedActionId = null;
+    logViewer.connect(null);
+  }
+
+  renderSections();
+  renderLogTabs();
+  refreshLogHeader();
+}
+
+/* Rendering: Sections & Actions */
+function createStatusPill(statusText) {
+  const pill = document.createElement("span");
+  pill.className = `status-pill status-${statusText}`;
+
+  const dot = document.createElement("span");
+  dot.className = `status-dot dot-${statusText}`;
+  pill.appendChild(dot);
+
+  const label = document.createElement("span");
+  label.textContent = statusText;
+  pill.appendChild(label);
+  return pill;
+}
+
+function updateStatusPillElement(pillEl, statusText) {
+  pillEl.className = `status-pill status-${statusText}`;
+  const dot = pillEl.querySelector(".status-dot");
+  if (dot) dot.className = `status-dot dot-${statusText}`;
+  const textSpan = pillEl.querySelector("span:last-child");
+  if (textSpan) textSpan.textContent = statusText;
+}
+
+function renderActionRow(action) {
+  const runtimeState = getRuntimeState(action.id);
+  const active = ACTIVE_STATES.has(runtimeState);
+
+  const row = document.createElement("div");
+  row.className = "action-row";
+  row.dataset.actionId = String(action.id);
+  if (state.selectedActionId === action.id) {
+    row.classList.add("is-selected");
+  }
+
+  const body = document.createElement("div");
+  body.className = "action-body";
+  body.addEventListener("click", () => selectAction(action.id));
+
+  const top = document.createElement("div");
+  top.className = "action-top";
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "action-name";
+  nameEl.textContent = action.name;
+  top.appendChild(nameEl);
+
+  const catBadge = document.createElement("span");
+  catBadge.className = `badge badge-cat-${action.category}`;
+  catBadge.textContent = action.category;
+  top.appendChild(catBadge);
+
+  if (action.is_one_shot) {
+    const oneShotBadge = document.createElement("span");
+    oneShotBadge.className = "badge badge-oneshot";
+    oneShotBadge.textContent = "one-shot";
+    top.appendChild(oneShotBadge);
+  }
+
+  body.appendChild(top);
+
+  const cmdEl = document.createElement("div");
+  cmdEl.className = "action-cmd";
+  cmdEl.textContent = action.start_cmd;
+  cmdEl.title = `${action.start_cmd}\ncwd: ${action.cwd}`;
+  body.appendChild(cmdEl);
+
+  const controls = document.createElement("div");
+  controls.className = "action-controls";
+
+  const statusPill = createStatusPill(runtimeState);
+  statusPill.dataset.role = "status-pill";
+  controls.appendChild(statusPill);
+
+  const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
+  toggleBtn.dataset.role = "toggle-btn";
+  toggleBtn.className = active ? "btn btn-sm btn-off" : "btn btn-sm btn-run";
+  toggleBtn.textContent = active ? "Off" : "Run";
+  toggleBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    await toggleActionRunState(action.id);
+  });
+  controls.appendChild(toggleBtn);
+
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "btn-icon";
+  editBtn.title = "Edit action";
+  editBtn.setAttribute("aria-label", `Edit action ${action.name}`);
+  editBtn.textContent = "✎";
+  editBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openActionModal(action.section_id, action);
+  });
+  controls.appendChild(editBtn);
+
+  const delBtn = document.createElement("button");
+  delBtn.type = "button";
+  delBtn.className = "btn-icon btn-icon-danger";
+  delBtn.title = "Delete action";
+  delBtn.setAttribute("aria-label", `Delete action ${action.name}`);
+  delBtn.textContent = "🗑";
+  delBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openConfirmModal(`Delete action "${action.name}"?`, async () => {
+      await apiRequest(`/api/actions/${action.id}`, { method: "DELETE" });
+      showToast(`Deleted action "${action.name}"`, "success");
+      await loadSections();
+    });
+  });
+  controls.appendChild(delBtn);
+
+  row.appendChild(body);
+  row.appendChild(controls);
+  return row;
+}
+
+function renderSectionCard(section, index, totalCount) {
+  const actions = section.actions || [];
+  const runningCount = actions.filter((a) => isActionActive(a.id)).length;
+
+  const card = document.createElement("article");
+  card.className = "section-card";
+  card.dataset.sectionId = String(section.id);
+  if (section.is_collapsed) {
+    card.classList.add("is-collapsed");
+  }
+
+  const header = document.createElement("div");
+  header.className = "section-header";
+
+  const headerMain = document.createElement("div");
+  headerMain.className = "section-header-main";
+
+  const collapseBtn = document.createElement("button");
+  collapseBtn.type = "button";
+  collapseBtn.className = "btn-icon section-collapse-btn";
+  collapseBtn.title = section.is_collapsed ? "Expand section" : "Collapse section";
+  collapseBtn.setAttribute("aria-expanded", String(!section.is_collapsed));
+  collapseBtn.textContent = section.is_collapsed ? "▸" : "▾";
+  collapseBtn.addEventListener("click", () => toggleSectionCollapse(section));
+  headerMain.appendChild(collapseBtn);
+
+  const meta = document.createElement("div");
+  meta.className = "section-meta";
+
+  const titleRow = document.createElement("div");
+  titleRow.className = "section-title-row";
+
+  const title = document.createElement("h2");
+  title.className = "section-title";
+  title.textContent = section.name;
+  titleRow.appendChild(title);
+
+  const countBadge = document.createElement("span");
+  countBadge.className = runningCount > 0 ? "section-count has-running" : "section-count";
+  countBadge.dataset.role = "section-count";
+  countBadge.textContent = `${runningCount}/${actions.length} running`;
+  titleRow.appendChild(countBadge);
+
+  meta.appendChild(titleRow);
+
+  if (section.description) {
+    const desc = document.createElement("p");
+    desc.className = "section-desc";
+    desc.textContent = section.description;
+    meta.appendChild(desc);
+  }
+  headerMain.appendChild(meta);
+
+  const controls = document.createElement("div");
+  controls.className = "section-controls";
+
+  const runAllBtn = document.createElement("button");
+  runAllBtn.type = "button";
+  runAllBtn.className = "btn btn-sm btn-run";
+  runAllBtn.textContent = "Run All";
+  runAllBtn.disabled = actions.length === 0;
+  runAllBtn.addEventListener("click", () => runAllInSection(section.id));
+  controls.appendChild(runAllBtn);
+
+  const stopAllBtn = document.createElement("button");
+  stopAllBtn.type = "button";
+  stopAllBtn.className = "btn btn-sm btn-off";
+  stopAllBtn.textContent = "Stop All";
+  stopAllBtn.disabled = actions.length === 0;
+  stopAllBtn.addEventListener("click", () => stopAllInSection(section.id));
+  controls.appendChild(stopAllBtn);
+
+  const addActionBtn = document.createElement("button");
+  addActionBtn.type = "button";
+  addActionBtn.className = "btn btn-sm btn-secondary";
+  addActionBtn.textContent = "+ Action";
+  addActionBtn.addEventListener("click", () => openActionModal(section.id));
+  controls.appendChild(addActionBtn);
+
+  const upBtn = document.createElement("button");
+  upBtn.type = "button";
+  upBtn.className = "btn-icon";
+  upBtn.title = "Move section up";
+  upBtn.setAttribute("aria-label", `Move section ${section.name} up`);
+  upBtn.textContent = "↑";
+  upBtn.disabled = index === 0;
+  upBtn.addEventListener("click", () => moveSection(index, -1));
+  controls.appendChild(upBtn);
+
+  const downBtn = document.createElement("button");
+  downBtn.type = "button";
+  downBtn.className = "btn-icon";
+  downBtn.title = "Move section down";
+  downBtn.setAttribute("aria-label", `Move section ${section.name} down`);
+  downBtn.textContent = "↓";
+  downBtn.disabled = index === totalCount - 1;
+  downBtn.addEventListener("click", () => moveSection(index, 1));
+  controls.appendChild(downBtn);
+
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "btn-icon";
+  editBtn.title = "Edit section";
+  editBtn.setAttribute("aria-label", `Edit section ${section.name}`);
+  editBtn.textContent = "✎";
+  editBtn.addEventListener("click", () => openSectionModal(section));
+  controls.appendChild(editBtn);
+
+  const delBtn = document.createElement("button");
+  delBtn.type = "button";
+  delBtn.className = "btn-icon btn-icon-danger";
+  delBtn.title = "Delete section";
+  delBtn.setAttribute("aria-label", `Delete section ${section.name}`);
+  delBtn.textContent = "🗑";
+  delBtn.addEventListener("click", () => {
+    openConfirmModal(
+      `Delete section "${section.name}" and all ${actions.length} action(s) inside it?`,
+      async () => {
+        await apiRequest(`/api/sections/${section.id}`, { method: "DELETE" });
+        showToast(`Deleted section "${section.name}"`, "success");
+        await loadSections();
+      }
+    );
+  });
+  controls.appendChild(delBtn);
+
+  header.appendChild(headerMain);
+  header.appendChild(controls);
+  card.appendChild(header);
+
+  const actionsList = document.createElement("div");
+  actionsList.className = "section-actions";
+  if (actions.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "section-empty";
+    empty.textContent = "No actions yet. Click + Action to add one.";
+    actionsList.appendChild(empty);
+  } else {
+    for (const action of actions) {
+      actionsList.appendChild(renderActionRow(action));
+    }
+  }
+  card.appendChild(actionsList);
+
+  return card;
+}
+
+function renderSections() {
+  const scrollTop = el.sectionsContainer.scrollTop;
+  el.sectionsContainer.innerHTML = "";
+
+  if (state.sections.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = 'No sections yet. Click "+ New Section" or "Import Repo" to get started.';
+    el.sectionsContainer.appendChild(empty);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  state.sections.forEach((section, index) => {
+    fragment.appendChild(renderSectionCard(section, index, state.sections.length));
+  });
+  el.sectionsContainer.appendChild(fragment);
+  el.sectionsContainer.scrollTop = scrollTop;
+}
+
+function refreshActionRuntimeUI(actionId) {
+  const row = el.sectionsContainer.querySelector(`.action-row[data-action-id="${actionId}"]`);
+  if (!row) return;
+  const runtimeState = getRuntimeState(actionId);
+  const active = ACTIVE_STATES.has(runtimeState);
+
+  const pill = row.querySelector('[data-role="status-pill"]');
+  if (pill) {
+    updateStatusPillElement(pill, runtimeState);
+  }
+
+  const toggleBtn = row.querySelector('[data-role="toggle-btn"]');
+  if (toggleBtn) {
+    toggleBtn.className = active ? "btn btn-sm btn-off" : "btn btn-sm btn-run";
+    toggleBtn.textContent = active ? "Off" : "Run";
+  }
+}
+
+function refreshSectionCounts() {
+  for (const section of state.sections) {
+    const card = el.sectionsContainer.querySelector(`.section-card[data-section-id="${section.id}"]`);
+    if (!card) continue;
+    const actions = section.actions || [];
+    const runningCount = actions.filter((a) => isActionActive(a.id)).length;
+    const badge = card.querySelector('[data-role="section-count"]');
+    if (badge) {
+      badge.className = runningCount > 0 ? "section-count has-running" : "section-count";
+      badge.textContent = `${runningCount}/${actions.length} running`;
+    }
+  }
+}
+
+function refreshAllRuntimeUI() {
+  for (const section of state.sections) {
+    for (const action of section.actions || []) {
+      refreshActionRuntimeUI(action.id);
+    }
+  }
+  refreshSectionCounts();
+  renderLogTabs();
+  refreshLogHeader();
+}
+
+/* Log Pane tabs & selection */
+function selectAction(actionId) {
+  state.selectedActionId = actionId;
+  for (const row of el.sectionsContainer.querySelectorAll(".action-row")) {
+    row.classList.toggle("is-selected", Number(row.dataset.actionId) === actionId);
+  }
+  logViewer.connect(actionId);
+  renderLogTabs();
+  refreshLogHeader();
+}
+
+function refreshLogHeader() {
+  const action = state.selectedActionId !== null ? getActionById(state.selectedActionId) : null;
+  if (!action) {
+    el.logActionName.textContent = "No action selected";
+    el.logActionStatus.classList.add("hidden");
+    el.btnClearLogs.disabled = true;
+    return;
+  }
+
+  const runtimeState = getRuntimeState(action.id);
+  el.logActionName.textContent = action.name;
+  el.logActionStatus.classList.remove("hidden");
+  el.logActionStatus.className = `status-pill status-${runtimeState}`;
+  el.logActionStatus.textContent = runtimeState;
+  el.btnClearLogs.disabled = false;
+}
+
+function renderLogTabs() {
+  const tabActionIds = [];
+  const seen = new Set();
+
+  for (const section of state.sections) {
+    for (const action of section.actions || []) {
+      if (isActionActive(action.id) && !seen.has(action.id)) {
+        seen.add(action.id);
+        tabActionIds.push(action.id);
+      }
+    }
+  }
+
+  if (state.selectedActionId !== null && !seen.has(state.selectedActionId) && getActionById(state.selectedActionId)) {
+    tabActionIds.push(state.selectedActionId);
+  }
+
+  el.logTabs.innerHTML = "";
+  const fragment = document.createDocumentFragment();
+  for (const actionId of tabActionIds) {
+    const action = getActionById(actionId);
+    if (!action) continue;
+    const runtimeState = getRuntimeState(actionId);
+
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.role = "tab";
+    tab.className = actionId === state.selectedActionId ? "log-tab is-active" : "log-tab";
+    tab.setAttribute("aria-selected", String(actionId === state.selectedActionId));
+
+    const dot = document.createElement("span");
+    dot.className = `status-dot dot-${runtimeState}`;
+    tab.appendChild(dot);
+
+    const label = document.createElement("span");
+    label.textContent = action.name;
+    tab.appendChild(label);
+
+    tab.addEventListener("click", () => selectAction(actionId));
+    fragment.appendChild(tab);
+  }
+  el.logTabs.appendChild(fragment);
+}
+
+/* Section & Action API commands */
+async function toggleSectionCollapse(section) {
+  const nextCollapsed = !section.is_collapsed;
+  try {
+    await apiRequest(`/api/sections/${section.id}`, {
+      method: "PATCH",
+      body: { is_collapsed: nextCollapsed },
+    });
+    section.is_collapsed = nextCollapsed;
+    const card = el.sectionsContainer.querySelector(`.section-card[data-section-id="${section.id}"]`);
+    if (card) {
+      card.classList.toggle("is-collapsed", nextCollapsed);
+      const btn = card.querySelector(".section-collapse-btn");
+      if (btn) {
+        btn.textContent = nextCollapsed ? "▸" : "▾";
+        btn.title = nextCollapsed ? "Expand section" : "Collapse section";
+        btn.setAttribute("aria-expanded", String(!nextCollapsed));
+      }
+    }
+  } catch (err) {
+    showToast(`Failed to toggle section: ${err.message}`, "error");
+  }
+}
+
+async function moveSection(index, delta) {
+  const targetIndex = index + delta;
+  if (targetIndex < 0 || targetIndex >= state.sections.length) return;
+  const ids = state.sections.map((s) => s.id);
+  const [moved] = ids.splice(index, 1);
+  ids.splice(targetIndex, 0, moved);
+
+  try {
+    const reordered = await apiRequest("/api/sections/reorder", {
+      method: "POST",
+      body: { section_ids: ids },
+    });
+    state.sections = reordered;
+    renderSections();
+  } catch (err) {
+    showToast(`Failed to reorder sections: ${err.message}`, "error");
+  }
+}
+
+async function runAllInSection(sectionId) {
+  try {
+    await apiRequest(`/api/sections/${sectionId}/run-all`, { method: "POST" });
+    showToast("Started all actions in section", "success");
+  } catch (err) {
+    showToast(`Run All failed: ${err.message}`, "error");
+  }
+}
+
+async function stopAllInSection(sectionId) {
+  try {
+    await apiRequest(`/api/sections/${sectionId}/stop-all`, { method: "POST" });
+    showToast("Stopped all actions in section", "success");
+  } catch (err) {
+    showToast(`Stop All failed: ${err.message}`, "error");
+  }
+}
+
+async function toggleActionRunState(actionId) {
+  const active = isActionActive(actionId);
+  try {
+    if (active) {
+      const runtime = await apiRequest(`/api/actions/${actionId}/stop`, { method: "POST" });
+      setRuntime(actionId, runtime);
+    } else {
+      selectAction(actionId);
+      const runtime = await apiRequest(`/api/actions/${actionId}/start`, { method: "POST" });
+      setRuntime(actionId, runtime);
+    }
+    refreshActionRuntimeUI(actionId);
+    refreshSectionCounts();
+    renderLogTabs();
+    refreshLogHeader();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+/* Modals */
+function openSectionModal(section = null) {
+  el.sectionForm.reset();
+  if (section) {
+    el.sectionModalTitle.textContent = "Edit Section";
+    el.sectionId.value = String(section.id);
+    el.sectionName.value = section.name || "";
+    el.sectionDescription.value = section.description || "";
+  } else {
+    el.sectionModalTitle.textContent = "New Section";
+    el.sectionId.value = "";
+  }
+  openModal(el.sectionModal);
+  el.sectionName.focus();
+}
+
+function populateActionSectionSelect(selectedSectionId) {
+  el.actionSectionId.innerHTML = "";
+  for (const section of state.sections) {
+    const option = document.createElement("option");
+    option.value = String(section.id);
+    option.textContent = section.name;
+    if (section.id === selectedSectionId) {
+      option.selected = true;
+    }
+    el.actionSectionId.appendChild(option);
+  }
+}
+
+function openActionModal(sectionId, action = null) {
+  if (state.sections.length === 0) {
+    showToast("Create a section first before adding an action.", "error");
+    return;
+  }
+  el.actionForm.reset();
+  populateActionSectionSelect(sectionId ?? state.sections[0].id);
+  el.btnActionBrowseCwd.classList.toggle("hidden", !hasNativeFolderPicker());
+
+  if (action) {
+    el.actionModalTitle.textContent = "Edit Action";
+    el.actionId.value = String(action.id);
+    el.actionCategory.value = action.category || "custom";
+    el.actionName.value = action.name || "";
+    el.actionStartCmd.value = action.start_cmd || "";
+    el.actionStopCmd.value = action.stop_cmd || "";
+    el.actionCwd.value = action.cwd || "";
+    el.actionEnvVars.value = formatEnvVarsText(action.env_vars);
+    el.actionStatusCmd.value = action.status_cmd || "";
+    el.actionOneShot.checked = Boolean(action.is_one_shot);
+  } else {
+    el.actionModalTitle.textContent = "New Action";
+    el.actionId.value = "";
+    el.actionCategory.value = "custom";
+  }
+
+  openModal(el.actionModal);
+  el.actionName.focus();
+}
+
+function openImportModal() {
+  el.importBrowserHint.classList.toggle("hidden", hasNativeFolderPicker());
+  el.btnImportBrowse.disabled = !hasNativeFolderPicker();
+  if (!state.importDraft) {
+    el.importPreview.classList.add("hidden");
+    el.btnImportConfirm.disabled = true;
+  }
+  openModal(el.importModal);
+  el.importRepoPath.focus();
+}
+
+function renderImportPreview(scanResult) {
+  state.importDraft = {
+    repo_path: scanResult.repo_path,
+    section_name: scanResult.suggested_section_name || "",
+    detected_stack: scanResult.detected_stack || [],
+    actions: (scanResult.actions || []).map((action) => ({
+      ...action,
+      selected: action.selected !== false,
+    })),
+  };
+
+  el.importSectionName.value = state.importDraft.section_name;
+  el.importStackBadges.innerHTML = "";
+  if (state.importDraft.detected_stack.length === 0) {
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = "none detected";
+    el.importStackBadges.appendChild(badge);
+  } else {
+    for (const tag of state.importDraft.detected_stack) {
+      const badge = document.createElement("span");
+      badge.className = "stack-badge";
+      badge.textContent = tag;
+      el.importStackBadges.appendChild(badge);
+    }
+  }
+
+  el.importActionsTbody.innerHTML = "";
+  const fragment = document.createDocumentFragment();
+  state.importDraft.actions.forEach((action) => {
+    const tr = document.createElement("tr");
+
+    const tdCheck = document.createElement("td");
+    tdCheck.className = "col-check";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = Boolean(action.selected);
+    checkbox.addEventListener("change", () => {
+      action.selected = checkbox.checked;
+      updateImportConfirmState();
+    });
+    tdCheck.appendChild(checkbox);
+    tr.appendChild(tdCheck);
+
+    const tdName = document.createElement("td");
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "input input-compact";
+    nameInput.value = action.name || "";
+    nameInput.addEventListener("input", () => {
+      action.name = nameInput.value;
+    });
+    tdName.appendChild(nameInput);
+    tr.appendChild(tdName);
+
+    const tdCat = document.createElement("td");
+    const catSelect = document.createElement("select");
+    catSelect.className = "input input-compact";
+    for (const category of VALID_CATEGORIES) {
+      const opt = document.createElement("option");
+      opt.value = category;
+      opt.textContent = category;
+      if (category === action.category) opt.selected = true;
+      catSelect.appendChild(opt);
+    }
+    catSelect.addEventListener("change", () => {
+      action.category = catSelect.value;
+    });
+    tdCat.appendChild(catSelect);
+    tr.appendChild(tdCat);
+
+    const tdCmd = document.createElement("td");
+    const cmdInput = document.createElement("input");
+    cmdInput.type = "text";
+    cmdInput.className = "input input-compact mono";
+    cmdInput.value = action.start_cmd || "";
+    cmdInput.addEventListener("input", () => {
+      action.start_cmd = cmdInput.value;
+    });
+    tdCmd.appendChild(cmdInput);
+    tr.appendChild(tdCmd);
+
+    const tdOneShot = document.createElement("td");
+    tdOneShot.className = "col-oneshot";
+    const oneShotCheck = document.createElement("input");
+    oneShotCheck.type = "checkbox";
+    oneShotCheck.checked = Boolean(action.is_one_shot);
+    oneShotCheck.addEventListener("change", () => {
+      action.is_one_shot = oneShotCheck.checked;
+    });
+    tdOneShot.appendChild(oneShotCheck);
+    tr.appendChild(tdOneShot);
+
+    const tdSource = document.createElement("td");
+    const sourceBadge = document.createElement("span");
+    sourceBadge.className = "badge";
+    sourceBadge.textContent = action.source || "detected";
+    tdSource.appendChild(sourceBadge);
+    tr.appendChild(tdSource);
+
+    fragment.appendChild(tr);
+  });
+
+  el.importActionsTbody.appendChild(fragment);
+  el.importPreview.classList.remove("hidden");
+  updateImportConfirmState();
+}
+
+function updateImportConfirmState() {
+  if (!state.importDraft) {
+    el.btnImportConfirm.disabled = true;
+    el.importSelectAll.checked = false;
+    return;
+  }
+  const selectedCount = state.importDraft.actions.filter((a) => a.selected).length;
+  el.btnImportConfirm.disabled = selectedCount === 0 || !el.importSectionName.value.trim();
+  el.importSelectAll.checked =
+    state.importDraft.actions.length > 0 && selectedCount === state.importDraft.actions.length;
+}
+
+async function scanRepositoryPath(repoPath) {
+  const trimmed = String(repoPath ?? "").trim();
+  if (!trimmed) {
+    showToast("Enter or browse a repository path first.", "error");
+    return;
+  }
+
+  el.btnImportScan.disabled = true;
+  el.btnImportScan.textContent = "Scanning…";
+  try {
+    const result = await apiRequest("/api/repo/scan", {
+      method: "POST",
+      body: { path: trimmed },
+    });
+    renderImportPreview(result);
+    showToast(`Detected ${result.actions?.length || 0} action(s)`, "success");
+  } catch (err) {
+    showToast(`Scan failed: ${err.message}`, "error");
+  } finally {
+    el.btnImportScan.disabled = false;
+    el.btnImportScan.textContent = "Scan";
+  }
+}
+
+/* Event binding */
+function bindEvents() {
+  el.btnNewSection.addEventListener("click", () => openSectionModal());
+  el.btnImportRepo.addEventListener("click", () => openImportModal());
+
+  for (const closeBtn of document.querySelectorAll("[data-close-modal]")) {
+    closeBtn.addEventListener("click", () => {
+      const targetId = closeBtn.getAttribute("data-close-modal");
+      const modal = document.getElementById(targetId);
+      if (modal) closeModal(modal);
+    });
+  }
+
+  for (const backdrop of document.querySelectorAll(".modal-backdrop")) {
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) closeModal(backdrop);
+    });
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    for (const backdrop of document.querySelectorAll(".modal-backdrop:not(.hidden)")) {
+      closeModal(backdrop);
+    }
+  });
+
+  // Section form submit
+  el.sectionForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const id = el.sectionId.value.trim();
+    const payload = {
+      name: el.sectionName.value.trim(),
+      description: el.sectionDescription.value.trim(),
+    };
+    try {
+      if (id) {
+        await apiRequest(`/api/sections/${id}`, { method: "PATCH", body: payload });
+        showToast("Section updated", "success");
+      } else {
+        await apiRequest("/api/sections", { method: "POST", body: payload });
+        showToast("Section created", "success");
+      }
+      closeModal(el.sectionModal);
+      await loadSections();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  // Action form submit
+  el.actionForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    let envVars;
+    try {
+      envVars = parseEnvVarsText(el.actionEnvVars.value);
+    } catch (err) {
+      showToast(err.message, "error");
+      return;
+    }
+
+    const id = el.actionId.value.trim();
+    const sectionId = Number(el.actionSectionId.value);
+    const payload = {
+      name: el.actionName.value.trim(),
+      category: el.actionCategory.value,
+      start_cmd: el.actionStartCmd.value.trim(),
+      stop_cmd: el.actionStopCmd.value.trim() || null,
+      cwd: el.actionCwd.value.trim(),
+      env_vars: envVars,
+      status_cmd: el.actionStatusCmd.value.trim() || null,
+      is_one_shot: el.actionOneShot.checked,
+    };
+
+    try {
+      if (id) {
+        await apiRequest(`/api/actions/${id}`, {
+          method: "PATCH",
+          body: { ...payload, section_id: sectionId },
+        });
+        showToast("Action updated", "success");
+      } else {
+        const created = await apiRequest(`/api/sections/${sectionId}/actions`, {
+          method: "POST",
+          body: payload,
+        });
+        showToast("Action created", "success");
+        await loadSections();
+        selectAction(created.id);
+        closeModal(el.actionModal);
+        return;
+      }
+      closeModal(el.actionModal);
+      await loadSections();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  el.btnActionBrowseCwd.addEventListener("click", async () => {
+    if (!hasNativeFolderPicker()) return;
+    try {
+      const folder = await window.pywebview.api.pick_folder();
+      if (folder) el.actionCwd.value = folder;
+    } catch (err) {
+      showToast(`Folder picker failed: ${err.message}`, "error");
+    }
+  });
+
+  // Import Repo modal controls
+  el.btnImportBrowse.addEventListener("click", async () => {
+    if (!hasNativeFolderPicker()) return;
+    try {
+      const folder = await window.pywebview.api.pick_folder();
+      if (folder) {
+        el.importRepoPath.value = folder;
+        await scanRepositoryPath(folder);
+      }
+    } catch (err) {
+      showToast(`Folder picker failed: ${err.message}`, "error");
+    }
+  });
+
+  el.btnImportScan.addEventListener("click", () => scanRepositoryPath(el.importRepoPath.value));
+
+  el.importRepoPath.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      scanRepositoryPath(el.importRepoPath.value);
+    }
+  });
+
+  el.importSectionName.addEventListener("input", updateImportConfirmState);
+
+  el.importSelectAll.addEventListener("change", () => {
+    if (!state.importDraft) return;
+    const checked = el.importSelectAll.checked;
+    for (const action of state.importDraft.actions) {
+      action.selected = checked;
+    }
+    for (const rowCheck of el.importActionsTbody.querySelectorAll('.col-check input[type="checkbox"]')) {
+      rowCheck.checked = checked;
+    }
+    updateImportConfirmState();
+  });
+
+  el.btnImportConfirm.addEventListener("click", async () => {
+    if (!state.importDraft) return;
+    const sectionName = el.importSectionName.value.trim();
+    const selectedActions = state.importDraft.actions
+      .filter((a) => a.selected)
+      .map((a) => ({
+        name: String(a.name ?? "").trim(),
+        category: a.category,
+        start_cmd: String(a.start_cmd ?? "").trim(),
+        stop_cmd: a.stop_cmd || null,
+        cwd: a.cwd || state.importDraft.repo_path,
+        env_vars: a.env_vars || {},
+        status_cmd: a.status_cmd || null,
+        is_one_shot: Boolean(a.is_one_shot),
+      }));
+
+    if (!sectionName || selectedActions.length === 0) return;
+
+    try {
+      const createdSection = await apiRequest("/api/repo/import", {
+        method: "POST",
+        body: {
+          name: sectionName,
+          description: `Imported from ${state.importDraft.repo_path}`,
+          actions: selectedActions,
+        },
+      });
+      state.importDraft = null;
+      closeModal(el.importModal);
+      showToast(`Imported "${sectionName}" (${selectedActions.length} actions)`, "success");
+      await loadSections();
+      if (createdSection?.actions?.length > 0) {
+        selectAction(createdSection.actions[0].id);
+      }
+    } catch (err) {
+      showToast(`Import failed: ${err.message}`, "error");
+    }
+  });
+
+  // Confirm delete modal
+  el.btnConfirmDelete.addEventListener("click", async () => {
+    const callback = state.confirmCallback;
+    state.confirmCallback = null;
+    closeModal(el.confirmModal);
+    if (!callback) return;
+    try {
+      await callback();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  // Log toolbar controls
+  el.logFilter.addEventListener("input", () => {
+    logViewer.setFilter(el.logFilter.value);
+  });
+
+  el.logAutoScroll.addEventListener("change", () => {
+    logViewer.setAutoScroll(el.logAutoScroll.checked);
+  });
+
+  el.btnClearLogs.addEventListener("click", async () => {
+    if (state.selectedActionId === null) return;
+    try {
+      await apiRequest(`/api/actions/${state.selectedActionId}/logs`, { method: "DELETE" });
+      logViewer.clear();
+    } catch (err) {
+      showToast(`Failed to clear logs: ${err.message}`, "error");
+    }
+  });
+}
+
+async function init() {
+  cacheElements();
+  logViewer = new LogViewer(el.logViewport, {
+    onStatusChange(actionId, runtime) {
+      setRuntime(actionId, runtime);
+      refreshActionRuntimeUI(actionId);
+      refreshSectionCounts();
+      renderLogTabs();
+      refreshLogHeader();
+    },
+  });
+
+  bindEvents();
+  connectStatusWs();
+
+  try {
+    await loadSections({ preserveSelection: false });
+  } catch (err) {
+    el.sectionsContainer.innerHTML = "";
+    const emptyErr = document.createElement("div");
+    emptyErr.className = "empty-state";
+    emptyErr.textContent = `Failed to load sections: ${err.message}`;
+    el.sectionsContainer.appendChild(emptyErr);
+    showToast(`Failed to load sections: ${err.message}`, "error");
+  }
+
+  await pollTelemetry();
+  window.setInterval(pollTelemetry, TELEMETRY_INTERVAL_MS);
+}
+
+init();

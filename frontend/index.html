@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tether — Local Control Center</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar" aria-label="Tether top bar">
+    <div class="topbar-brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"></rect>
+        <circle cx="9" cy="12" r="2.2" fill="currentColor"></circle>
+        <circle cx="15" cy="12" r="2.2" fill="currentColor"></circle>
+        <line x1="11.2" y1="12" x2="12.8" y2="12" stroke="currentColor" stroke-width="2"></line>
+      </svg>
+      <span class="brand-title">Tether</span>
+    </div>
+
+    <div class="telemetry-strip" role="status" aria-live="polite" aria-label="System telemetry">
+      <span class="telemetry-item" id="telemetry-cpu">CPU --%</span>
+      <span class="telemetry-item" id="telemetry-ram">RAM -- / -- GB (--%)</span>
+      <span class="telemetry-item" id="telemetry-temp">Temp N/A</span>
+    </div>
+
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-secondary" id="btn-new-section">+ New Section</button>
+      <button type="button" class="btn btn-primary" id="btn-import-repo">Import Repo</button>
+      <span class="llm-badge" aria-disabled="true" title="Local LLM integration arrives in Phase 2">LLM: Coming in Phase 2</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="pane pane-sections" aria-label="Quick action sections">
+      <div class="pane-body" id="sections-container">
+        <div class="empty-state">Loading sections…</div>
+      </div>
+    </section>
+
+    <section class="pane pane-logs" aria-label="Live terminal logs">
+      <div class="log-tabs" id="log-tabs" role="tablist" aria-label="Active process logs"></div>
+
+      <div class="log-toolbar">
+        <div class="log-toolbar-title">
+          <span id="log-action-name" class="log-action-name">No action selected</span>
+          <span id="log-action-status" class="status-pill status-STOPPED hidden">STOPPED</span>
+        </div>
+        <div class="log-toolbar-controls">
+          <input
+            type="search"
+            id="log-filter"
+            class="input input-compact log-filter"
+            placeholder="Filter logs…"
+            aria-label="Filter log output"
+          >
+          <label class="checkbox-inline" for="log-autoscroll">
+            <input type="checkbox" id="log-autoscroll" checked>
+            <span>Auto-scroll</span>
+          </label>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-logs">Clear</button>
+        </div>
+      </div>
+
+      <div class="log-viewport" id="log-viewport" role="log" aria-live="off">
+        <div class="log-empty">Select an action or click Run to stream live output.</div>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal-backdrop hidden" id="section-modal" role="dialog" aria-modal="true" aria-labelledby="section-modal-title">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="section-modal-title">New Section</h2>
+        <button type="button" class="btn-icon" data-close-modal="section-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="section-form" class="modal-body">
+        <input type="hidden" id="section-id">
+        <div class="field">
+          <label for="section-name">Name <span class="req">*</span></label>
+          <input type="text" id="section-name" class="input" required maxlength="120" placeholder="e.g. Docker Stack">
+        </div>
+        <div class="field">
+          <label for="section-description">Description</label>
+          <textarea id="section-description" class="input textarea" rows="3" placeholder="Optional description"></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="section-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="section-submit-btn">Save Section</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="action-modal" role="dialog" aria-modal="true" aria-labelledby="action-modal-title">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <h2 id="action-modal-title">New Action</h2>
+        <button type="button" class="btn-icon" data-close-modal="action-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="action-form" class="modal-body">
+        <input type="hidden" id="action-id">
+        <div class="field-row">
+          <div class="field">
+            <label for="action-section-id">Section <span class="req">*</span></label>
+            <select id="action-section-id" class="input" required></select>
+          </div>
+          <div class="field">
+            <label for="action-category">Category <span class="req">*</span></label>
+            <select id="action-category" class="input" required>
+              <option value="container">container</option>
+              <option value="frontend">frontend</option>
+              <option value="backend">backend</option>
+              <option value="tests">tests</option>
+              <option value="preview">preview</option>
+              <option value="seeder">seeder</option>
+              <option value="custom" selected>custom</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="action-name">Name <span class="req">*</span></label>
+          <input type="text" id="action-name" class="input" required maxlength="120" placeholder="e.g. API Server">
+        </div>
+        <div class="field">
+          <label for="action-start-cmd">Start Command <span class="req">*</span></label>
+          <input type="text" id="action-start-cmd" class="input mono" required placeholder="e.g. npm run dev">
+        </div>
+        <div class="field">
+          <label for="action-stop-cmd">Stop Command</label>
+          <input type="text" id="action-stop-cmd" class="input mono" placeholder="Optional (default kills process tree)">
+        </div>
+        <div class="field">
+          <label for="action-cwd">Working Directory <span class="req">*</span></label>
+          <div class="input-group">
+            <input type="text" id="action-cwd" class="input mono" required placeholder="/path/to/project">
+            <button type="button" class="btn btn-secondary hidden" id="btn-action-browse-cwd">Browse…</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="action-env-vars">Environment Variables (KEY=VALUE per line)</label>
+          <textarea id="action-env-vars" class="input mono textarea" rows="3" placeholder="NODE_ENV=development&#10;PORT=3000"></textarea>
+        </div>
+        <div class="field">
+          <label for="action-status-cmd">Status Command</label>
+          <input type="text" id="action-status-cmd" class="input mono" placeholder="Optional health check command">
+        </div>
+        <label class="checkbox-inline" for="action-one-shot">
+          <input type="checkbox" id="action-one-shot">
+          <span>One-shot task (exits after completion)</span>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="action-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="action-submit-btn">Save Action</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 id="import-modal-title">Import Repository</h2>
+        <button type="button" class="btn-icon" data-close-modal="import-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="import-repo-path">Local Repository Path</label>
+          <div class="input-group">
+            <input type="text" id="import-repo-path" class="input mono" placeholder="/path/to/repository">
+            <button type="button" class="btn btn-secondary" id="btn-import-browse">Browse Folder…</button>
+            <button type="button" class="btn btn-primary" id="btn-import-scan">Scan</button>
+          </div>
+          <p class="field-hint hidden" id="import-browser-hint">
+            Native folder picker is only available inside the desktop window. Paste or type the repository path above.
+          </p>
+        </div>
+
+        <div id="import-preview" class="import-preview hidden">
+          <div class="import-meta">
+            <div class="field import-section-name-field">
+              <label for="import-section-name">Section Name <span class="req">*</span></label>
+              <input type="text" id="import-section-name" class="input" required>
+            </div>
+            <div class="import-stack-wrap">
+              <span class="meta-label">Detected Stack</span>
+              <div id="import-stack-badges" class="stack-badges"></div>
+            </div>
+          </div>
+
+          <div class="import-table-wrap">
+            <table class="import-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input type="checkbox" id="import-select-all" aria-label="Select all detected actions" checked></th>
+                  <th>Name</th>
+                  <th>Category</th>
+                  <th>Start Command</th>
+                  <th class="col-oneshot">One-shot</th>
+                  <th>Source</th>
+                </tr>
+              </thead>
+              <tbody id="import-actions-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="import-modal">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btn-import-confirm" disabled>Add Section</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="confirm-modal-title">Confirm Delete</h2>
+        <button type="button" class="btn-icon" data-close-modal="confirm-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-modal-message" class="confirm-message"></p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="confirm-modal">Cancel</button>
+          <button type="button" class="btn btn-danger" id="btn-confirm-delete">Delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
