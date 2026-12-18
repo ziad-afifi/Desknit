@@ -1,0 +1,240 @@
+"""FastAPI application factory, static UI serving, and PyWebView desktop launcher."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import threading
+import time
+import urllib.error
+import urllib.request
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import psutil
+import uvicorn
+from fastapi import FastAPI, HTTPException, status
+from fastapi.responses import FileResponse, HTMLResponse, Response
+
+from backend.api import routes_actions
+from backend.config import APP_NAME, FRONTEND_DIR, HOST, PORT, get_db_path
+from backend.db import Database
+from backend.os_adapters import OSAdapter, get_os_adapter
+from backend.process_manager import ProcessManager
+
+_SERVER_READY_TIMEOUT_SEC = 10.0
+_SERVER_POLL_INTERVAL_SEC = 0.05
+_SHUTDOWN_TIMEOUT_SEC = 10.0
+_WINDOW_WIDTH = 1280
+_WINDOW_HEIGHT = 820
+_WINDOW_MIN_SIZE = (900, 600)
+_WINDOW_BG_COLOR = "#0f1117"
+
+
+def _serve_static_asset(base_dir: Path, relative_path: str) -> FileResponse:
+    """Resolve and serve a static asset safely within base_dir."""
+    rel_parts = Path(relative_path).parts
+    if not rel_parts or ".." in rel_parts or Path(relative_path).is_absolute():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid asset path",
+        )
+
+    base_resolved = base_dir.resolve()
+    target = (base_resolved / relative_path).resolve()
+    try:
+        target.relative_to(base_resolved)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid asset path",
+        ) from exc
+
+    if not target.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Asset not found",
+        )
+    return FileResponse(target)
+
+
+def create_app(
+    db_path: Path | None = None,
+    os_adapter: OSAdapter | None = None,
+    frontend_dir: Path | None = None,
+) -> FastAPI:
+    """Create and configure the Tether FastAPI application."""
+    ui_dir = Path(frontend_dir) if frontend_dir is not None else FRONTEND_DIR
+
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI):
+        adapter = os_adapter if os_adapter is not None else get_os_adapter()
+        db = Database(db_path if db_path is not None else get_db_path())
+        db.init_db()
+        pm = ProcessManager(os_adapter=adapter)
+        # Prime psutil's non-blocking CPU delta counter so the first telemetry poll is accurate.
+        psutil.cpu_percent(interval=None)
+
+        fastapi_app.state.os_adapter = adapter
+        fastapi_app.state.db = db
+        fastapi_app.state.process_manager = pm
+        try:
+            yield
+        finally:
+            await pm.shutdown_all()
+
+    fastapi_app = FastAPI(title=APP_NAME, lifespan=lifespan)
+    fastapi_app.include_router(routes_actions.router)
+
+    @fastapi_app.get("/", response_model=None)
+    async def index() -> Response:
+        index_file = ui_dir / "index.html"
+        if index_file.is_file():
+            return FileResponse(index_file)
+        return HTMLResponse("<h1>Tether Backend Ready</h1>")
+
+    @fastapi_app.get("/css/{asset_path:path}")
+    async def serve_css(asset_path: str) -> FileResponse:
+        return _serve_static_asset(ui_dir / "css", asset_path)
+
+    @fastapi_app.get("/js/{asset_path:path}")
+    async def serve_js(asset_path: str) -> FileResponse:
+        return _serve_static_asset(ui_dir / "js", asset_path)
+
+    return fastapi_app
+
+
+app = create_app()
+
+
+class PyWebViewBridge:
+    """JavaScript-to-Python bridge exposed to the PyWebView window."""
+
+    def __init__(self) -> None:
+        self._window: Any = None
+
+    def set_window(self, window: Any) -> None:
+        self._window = window
+
+    def pick_folder(self) -> str | None:
+        """Open a native OS folder picker dialog and return the chosen path."""
+        if self._window is None:
+            return None
+        import webview
+
+        folder_dialog_type = (
+            webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+        )
+        result = self._window.create_file_dialog(folder_dialog_type)
+        if not result:
+            return None
+        return str(result[0])
+
+
+def _wait_for_health(
+    host: str,
+    port: int,
+    server_thread: threading.Thread,
+    timeout: float = _SERVER_READY_TIMEOUT_SEC,
+) -> None:
+    url = f"http://{host}:{port}/api/health"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not server_thread.is_alive():
+            raise RuntimeError("Local backend server exited before becoming ready")
+        try:
+            with urllib.request.urlopen(url, timeout=0.5) as response:
+                if response.status == 200:
+                    return
+        except (urllib.error.URLError, TimeoutError, OSError):
+            pass
+        time.sleep(_SERVER_POLL_INTERVAL_SEC)
+    raise RuntimeError(f"Timed out waiting for Tether backend at {url}")
+
+
+def run_server_headless(port: int = PORT) -> None:
+    """Run the local FastAPI backend bound strictly to 127.0.0.1."""
+    uvicorn.run(create_app(), host=HOST, port=port, log_level="info")
+
+
+def run_desktop(port: int = PORT) -> None:
+    """Launch the background Uvicorn server and open the PyWebView desktop window."""
+    fastapi_app = create_app()
+    config = uvicorn.Config(fastapi_app, host=HOST, port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    loop = asyncio.new_event_loop()
+
+    def _run_server() -> None:
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(server.serve())
+        finally:
+            loop.close()
+
+    server_thread = threading.Thread(target=_run_server, name="tether-server", daemon=True)
+    server_thread.start()
+
+    shutdown_lock = threading.Lock()
+    shutdown_started = False
+
+    def _shutdown_backend() -> None:
+        nonlocal shutdown_started
+        with shutdown_lock:
+            if shutdown_started:
+                return
+            shutdown_started = True
+
+        pm = getattr(fastapi_app.state, "process_manager", None)
+        if pm is not None and loop.is_running():
+            try:
+                future = asyncio.run_coroutine_threadsafe(pm.shutdown_all(), loop)
+                future.result(timeout=_SHUTDOWN_TIMEOUT_SEC)
+            except Exception:
+                pass
+        server.should_exit = True
+        server_thread.join(timeout=_SHUTDOWN_TIMEOUT_SEC)
+
+    try:
+        _wait_for_health(HOST, port, server_thread)
+        import webview
+
+        bridge = PyWebViewBridge()
+        window = webview.create_window(
+            APP_NAME,
+            url=f"http://{HOST}:{port}",
+            width=_WINDOW_WIDTH,
+            height=_WINDOW_HEIGHT,
+            min_size=_WINDOW_MIN_SIZE,
+            js_api=bridge,
+            background_color=_WINDOW_BG_COLOR,
+        )
+        bridge.set_window(window)
+        window.events.closed += _shutdown_backend
+        webview.start()
+    finally:
+        _shutdown_backend()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Tether Phase 1 local control center")
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run the FastAPI server without opening the PyWebView window.",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=PORT,
+        help=f"Local loopback port to bind on {HOST} (default: {PORT}).",
+    )
+    args = parser.parse_args(argv)
+    if args.headless:
+        run_server_headless(port=args.port)
+    else:
+        run_desktop(port=args.port)
+
+
+if __name__ == "__main__":
+    main()
