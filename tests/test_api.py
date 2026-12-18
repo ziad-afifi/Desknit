@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import sys
 import threading
 import time
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from backend.main import _wait_for_health, create_app
+from backend.main import _configure_linux_webview_env, _wait_for_health, create_app
 
 
 def _py_cmd(code: str) -> str:
@@ -376,3 +377,19 @@ def test_wait_for_health_bypasses_http_proxy(monkeypatch) -> None:
         server.shutdown()
         thread.join(timeout=2.0)
         server.server_close()
+
+
+def test_configure_linux_webview_env(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("WEBKIT_DISABLE_DMABUF_RENDERER", raising=False)
+    _configure_linux_webview_env()
+    assert os.environ.get("WEBKIT_DISABLE_DMABUF_RENDERER") == "1"
+
+    monkeypatch.setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "0")
+    _configure_linux_webview_env()
+    assert os.environ.get("WEBKIT_DISABLE_DMABUF_RENDERER") == "0"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("WEBKIT_DISABLE_DMABUF_RENDERER", raising=False)
+    _configure_linux_webview_env()
+    assert "WEBKIT_DISABLE_DMABUF_RENDERER" not in os.environ

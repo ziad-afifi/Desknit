@@ -18,6 +18,12 @@ uv venv --python /usr/bin/python3 --system-site-packages .venv
 uv pip install -e ".[dev]"
 ```
 
+> **Troubleshooting (Wayland / NVIDIA):** Tether automatically sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` on Linux to prevent blank WebKitGTK windows. If your driver still renders a blank window, launch with:
+>
+> ```bash
+> WEBKIT_DISABLE_COMPOSITING_MODE=1 .venv/bin/python -m backend.main
+> ```
+
 ## Windows Setup
 
 ```powershell

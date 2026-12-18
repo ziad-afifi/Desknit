@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import sys
 import threading
 import time
 import urllib.error
@@ -155,12 +157,20 @@ def _wait_for_health(
     raise RuntimeError(f"Timed out waiting for Tether backend at {url}")
 
 
+def _configure_linux_webview_env() -> None:
+    """Disable WebKitGTK DMA-BUF rendering on Linux unless explicitly overridden."""
+    if sys.platform.startswith("linux"):
+        # Prevents blank WebKitGTK windows on Wayland + NVIDIA hybrid GPUs and avoids
+        # unnecessary VRAM usage, while letting users override via env.
+        os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+
+
 def run_server_headless(port: int = PORT) -> None:
     """Run the local FastAPI backend bound strictly to 127.0.0.1."""
     uvicorn.run(create_app(), host=HOST, port=port, log_level="info")
 
 
-def run_desktop(port: int = PORT) -> None:
+def run_desktop(port: int = PORT, debug: bool = False) -> None:
     """Launch the background Uvicorn server and open the PyWebView desktop window."""
     fastapi_app = create_app()
     config = uvicorn.Config(fastapi_app, host=HOST, port=port, log_level="warning")
@@ -199,6 +209,7 @@ def run_desktop(port: int = PORT) -> None:
 
     try:
         _wait_for_health(HOST, port, server_thread)
+        _configure_linux_webview_env()
         import webview
 
         bridge = PyWebViewBridge()
@@ -213,7 +224,7 @@ def run_desktop(port: int = PORT) -> None:
         )
         bridge.set_window(window)
         window.events.closed += _shutdown_backend
-        webview.start()
+        webview.start(debug=debug)
     finally:
         _shutdown_backend()
 
@@ -231,11 +242,16 @@ def main(argv: list[str] | None = None) -> None:
         default=PORT,
         help=f"Local loopback port to bind on {HOST} (default: {PORT}).",
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable PyWebView developer tools and debug logging.",
+    )
     args = parser.parse_args(argv)
     if args.headless:
         run_server_headless(port=args.port)
     else:
-        run_desktop(port=args.port)
+        run_desktop(port=args.port, debug=args.debug)
 
 
 if __name__ == "__main__":
