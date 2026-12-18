@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from backend.main import create_app
+from backend.main import _wait_for_health, create_app
 
 
 def _py_cmd(code: str) -> str:
@@ -341,3 +343,36 @@ def test_frontend_and_static_serving_with_traversal_protection(tmp_path: Path) -
         assert client.get("/css/missing.css").status_code == 404
         assert client.get("/css/%2e%2e/%2e%2e/secret.txt").status_code in {400, 404}
         assert client.get("/js/%2e%2e/%2e%2e/secret.txt").status_code in {400, 404}
+
+
+def test_wait_for_health_bypasses_http_proxy(monkeypatch) -> None:
+    class _HealthHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/api/health":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _HealthHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    # Clear NO_PROXY so the test verifies ProxyHandler({}) rather than env exemptions.
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+
+    try:
+        _wait_for_health("127.0.0.1", port, thread, timeout=2.0)
+    finally:
+        server.shutdown()
+        thread.join(timeout=2.0)
+        server.server_close()

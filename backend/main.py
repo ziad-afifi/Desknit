@@ -139,12 +139,14 @@ def _wait_for_health(
     timeout: float = _SERVER_READY_TIMEOUT_SEC,
 ) -> None:
     url = f"http://{host}:{port}/api/health"
+    # Bypass HTTP_PROXY/http_proxy so local loopback health checks never route through a proxy.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not server_thread.is_alive():
             raise RuntimeError("Local backend server exited before becoming ready")
         try:
-            with urllib.request.urlopen(url, timeout=0.5) as response:
+            with opener.open(url, timeout=0.5) as response:
                 if response.status == 200:
                     return
         except (urllib.error.URLError, TimeoutError, OSError):
