@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Strict PATH to prevent binary hijacking
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+ACTION="${1:-}"
+
+if [[ $# -ne 1 ]]; then
+  echo "DENIED: exactly one action is required." >&2
+  exit 126
+fi
+
+case "$ACTION" in
+  read-sensors)
+    if command -v sensors >/dev/null 2>&1; then
+      /usr/bin/sensors
+    else
+      echo "ERROR: lm-sensors not installed" >&2
+      exit 1
+    fi
+    ;;
+
+  docker-status)
+    /usr/bin/systemctl is-active docker
+    ;;
+
+  restart-docker)
+    /usr/bin/systemctl restart docker
+    echo "OK: docker restarted"
+    ;;
+
+  apt-check-updates)
+    /usr/bin/apt-get -s upgrade | /usr/bin/grep -E "^Inst " || echo "System up to date"
+    ;;
+
+  *)
+    echo "DENIED: action '$ACTION' is not in tether-root-helper allowlist." >&2
+    exit 126
+    ;;
+esac

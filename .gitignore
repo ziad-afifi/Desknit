@@ -1,0 +1,41 @@
+# Tether runtime data & secrets (strictly ignored per spec)
+tether.db
+tether.db-shm
+tether.db-wal
+*.db
+*.sqlite
+*.sqlite3
+secrets.json
+.env
+.env.*
+!.env.example
+
+# Orchestrator / worker transient task files
+.tasks/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Frontend / Node (if used for Tailwind/asset builds)
+node_modules/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
