@@ -1,4 +1,4 @@
-"""OpenAI/Ollama-compatible tool schemas and safe dispatcher for Layer-1 tools."""
+"""OpenAI/Ollama-compatible tool schemas and dispatcher for Layer-1 and Layer-2 tools."""
 
 from __future__ import annotations
 
@@ -6,11 +6,15 @@ import asyncio
 import inspect
 import json
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from backend.config import ROOT_HELPER_ALL_ACTIONS
 from backend.tools.safe_tools import SafeToolExecutor
 
-_PHASE3_APPROVAL_TOOLS = frozenset({"delete_path", "propose_shell_command"})
+if TYPE_CHECKING:
+    from backend.tools.approval_queue import ApprovalQueue
+
+_LAYER2_APPROVAL_TOOLS = frozenset({"delete_path", "propose_shell_command", "run_root_helper"})
 
 _HANDLED_ERRORS = (
     PermissionError,
@@ -147,11 +151,66 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
-class ToolRegistry:
-    """Registry exposing OpenAI/Ollama tool schemas and executing Layer-1 tools."""
+_LAYER2_TOOL_SCHEMAS: list[dict[str, Any]] = [
+    _fn_schema(
+        "delete_path",
+        (
+            "Propose deleting a file or directory inside an allowed root. "
+            "ALWAYS queues for manual user approval; never deletes immediately."
+        ),
+        {
+            "path": {"type": "string", "description": "File or directory path to delete."},
+            "reason": {"type": "string", "description": "Short reason for deleting this path."},
+        },
+        required=["path"],
+    ),
+    _fn_schema(
+        "propose_shell_command",
+        (
+            "Propose an ad-hoc shell command (such as running pytest or git status). "
+            "ALWAYS queues for manual user approval; never executes immediately."
+        ),
+        {
+            "command": {"type": "string", "description": "Shell command to propose."},
+            "cwd": {"type": "string", "description": "Working directory inside an allowed root."},
+            "reason": {"type": "string", "description": "Short reason for running this command."},
+            "requires_sudo": {
+                "type": "boolean",
+                "description": "True if the command needs elevated privileges via pkexec/UAC.",
+            },
+        },
+        required=["command", "cwd"],
+    ),
+    _fn_schema(
+        "run_root_helper",
+        (
+            "Run a strictly allowlisted Ubuntu root-helper check "
+            "(`read-sensors`, `docker-status`, `apt-check-updates` run directly; "
+            "`restart-docker` queues for user approval)."
+        ),
+        {
+            "action": {
+                "type": "string",
+                "enum": list(ROOT_HELPER_ALL_ACTIONS),
+                "description": "Allowlisted root-helper action name.",
+            },
+            "reason": {"type": "string", "description": "Short reason for this helper action."},
+        },
+        required=["action"],
+    ),
+]
 
-    def __init__(self, executor: SafeToolExecutor) -> None:
+
+class ToolRegistry:
+    """Registry exposing OpenAI/Ollama tool schemas and executing Layer-1/Layer-2 tools."""
+
+    def __init__(
+        self,
+        executor: SafeToolExecutor,
+        approval_queue: ApprovalQueue | None = None,
+    ) -> None:
         self.executor = executor
+        self.approval_queue = approval_queue
         self._dispatch: dict[str, Callable[..., Any]] = {
             "list_dir": executor.list_dir,
             "create_dir": executor.create_dir,
@@ -167,14 +226,28 @@ class ToolRegistry:
             "docker_stop": executor.docker_stop,
             "lookup_tldr": executor.lookup_tldr,
         }
+        if approval_queue is not None:
+            self._dispatch.update(
+                {
+                    "delete_path": approval_queue.propose_delete_path,
+                    "propose_shell_command": approval_queue.propose_shell_command,
+                    "run_root_helper": approval_queue.run_root_helper,
+                }
+            )
+        all_schemas = (
+            [*_TOOL_SCHEMAS, *_LAYER2_TOOL_SCHEMAS]
+            if approval_queue is not None
+            else _TOOL_SCHEMAS
+        )
+        self._schemas = all_schemas
         self._schemas_by_name = {
             schema["function"]["name"]: schema["function"]["parameters"]
-            for schema in _TOOL_SCHEMAS
+            for schema in all_schemas
         }
 
     def get_openai_tool_schemas(self) -> list[dict[str, Any]]:
-        """Return a fresh copy of OpenAI/Ollama-compatible schemas for all 13 Layer-1 tools."""
-        return json.loads(json.dumps(_TOOL_SCHEMAS))
+        """Return a fresh copy of OpenAI/Ollama-compatible tool schemas."""
+        return json.loads(json.dumps(self._schemas))
 
     def _validate_arguments(self, name: str, parsed_args: dict[str, Any]) -> None:
         params_schema = self._schemas_by_name[name]
@@ -193,8 +266,10 @@ class ToolRegistry:
         self,
         name: str,
         arguments: dict[str, Any] | str | None = None,
+        *,
+        requester: str = "User",
     ) -> dict[str, Any]:
-        """Parse arguments, enforce Phase 2 boundaries, and dispatch to SafeToolExecutor."""
+        """Parse arguments, validate schema, and dispatch to Layer-1 or Layer-2 handlers."""
         if arguments is None:
             parsed_args: dict[str, Any] = {}
         elif isinstance(arguments, str):
@@ -222,14 +297,11 @@ class ToolRegistry:
                 "error": "Invalid JSON tool arguments",
             }
 
-        if name in _PHASE3_APPROVAL_TOOLS:
+        if name in _LAYER2_APPROVAL_TOOLS and self.approval_queue is None:
             return {
                 "ok": False,
                 "tool": name,
-                "error": (
-                    f"Tool '{name}' requires the Phase 3 Approval Gate "
-                    "and is disabled in Phase 2."
-                ),
+                "error": "Approval queue is not configured.",
             }
 
         handler = self._dispatch.get(name)
@@ -242,10 +314,15 @@ class ToolRegistry:
 
         try:
             self._validate_arguments(name, parsed_args)
+            call_kwargs = (
+                {**parsed_args, "requester": requester}
+                if name in _LAYER2_APPROVAL_TOOLS
+                else parsed_args
+            )
             if inspect.iscoroutinefunction(handler):
-                result = await handler(**parsed_args)
+                result = await handler(**call_kwargs)
             else:
-                result = await asyncio.to_thread(handler, **parsed_args)
+                result = await asyncio.to_thread(handler, **call_kwargs)
         except _HANDLED_ERRORS as exc:
             return {"ok": False, "tool": name, "error": str(exc)}
 

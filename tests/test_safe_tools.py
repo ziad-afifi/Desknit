@@ -12,7 +12,7 @@ import pytest
 from backend.db import Database
 from backend.os_adapters import get_os_adapter
 from backend.process_manager import ProcessManager
-from backend.tools import SafeToolExecutor, ToolRegistry
+from backend.tools import ApprovalQueue, SafeToolExecutor, ToolRegistry
 
 
 class _FakeProcess:
@@ -62,7 +62,8 @@ def tool_env(tmp_path: Path):
         secrets_path=secrets_path,
         tldr_cache_dir=tldr_dir,
     )
-    registry = ToolRegistry(executor)
+    approval_queue = ApprovalQueue(db=db, safe_tools=executor, os_adapter=adapter)
+    registry = ToolRegistry(executor, approval_queue=approval_queue)
     return {
         "tmp_path": tmp_path,
         "allowed_root": allowed_root,
@@ -73,6 +74,7 @@ def tool_env(tmp_path: Path):
         "tldr_dir": tldr_dir,
         "pm": pm,
         "executor": executor,
+        "approval_queue": approval_queue,
         "registry": registry,
     }
 
@@ -328,10 +330,11 @@ async def test_lookup_tldr(tool_env, monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_tool_registry_schemas_and_dispatch(tool_env) -> None:
     registry: ToolRegistry = tool_env["registry"]
+    executor: SafeToolExecutor = tool_env["executor"]
     root: Path = tool_env["allowed_root"]
 
     schemas = registry.get_openai_tool_schemas()
-    assert len(schemas) == 13
+    assert len(schemas) == 16
     names = {s["function"]["name"] for s in schemas}
     assert names == {
         "list_dir",
@@ -347,9 +350,20 @@ async def test_tool_registry_schemas_and_dispatch(tool_env) -> None:
         "docker_start",
         "docker_stop",
         "lookup_tldr",
+        "delete_path",
+        "propose_shell_command",
+        "run_root_helper",
     }
     for schema in schemas:
         assert schema["function"]["parameters"]["additionalProperties"] is False
+
+    # Without approval_queue attached, only the 13 Layer-1 schemas are exposed.
+    layer1_only = ToolRegistry(executor)
+    assert len(layer1_only.get_openai_tool_schemas()) == 13
+    for gated in ("delete_path", "propose_shell_command", "run_root_helper"):
+        blocked = await layer1_only.execute(gated, {})
+        assert blocked["ok"] is False
+        assert blocked["error"] == "Approval queue is not configured."
 
     # Valid dict & JSON-string dispatch
     target = root / "via_registry.txt"
@@ -364,11 +378,27 @@ async def test_tool_registry_schemas_and_dispatch(tool_env) -> None:
     assert read_res["ok"] is True
     assert read_res["result"]["content"] == "ok"
 
-    # Phase 3 approval-gated tools blocked
-    for gated in ("delete_path", "propose_shell_command"):
-        res = await registry.execute(gated, {"path": str(target)})
-        assert res["ok"] is False
-        assert "Phase 3 Approval Gate" in res["error"]
+    # Phase 3 Layer-2 tools queue PENDING approvals and do NOT execute directly.
+    del_res = await registry.execute(
+        "delete_path",
+        {"path": str(target), "reason": "cleanup"},
+        requester="Local Agent",
+    )
+    assert del_res["ok"] is True
+    assert del_res["result"]["status"] == "pending_approval"
+    assert del_res["result"]["approval"]["status"] == "PENDING"
+    assert del_res["result"]["approval"]["requester"] == "Local Agent"
+    assert target.exists()
+
+    marker = root / "should_not_exist.txt"
+    shell_res = await registry.execute(
+        "propose_shell_command",
+        {"command": f"echo hi > {marker}", "cwd": str(root), "reason": "test"},
+    )
+    assert shell_res["ok"] is True
+    assert shell_res["result"]["status"] == "pending_approval"
+    assert shell_res["result"]["approval"]["status"] == "PENDING"
+    assert not marker.exists()
 
     # Unknown tool & invalid JSON args
     unknown = await registry.execute("does_not_exist", {})
