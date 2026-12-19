@@ -20,13 +20,14 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, status
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from backend.api import routes_actions, routes_chat
-from backend.config import APP_NAME, FRONTEND_DIR, HOST, PORT, get_db_path
+from backend.api import routes_actions, routes_approvals, routes_chat
+from backend.config import APP_NAME, FRONTEND_DIR, HOST, PORT, ROOT_HELPER_PATH, get_db_path
 from backend.db import Database
 from backend.llm_manager import LLMManager
 from backend.os_adapters import OSAdapter, get_os_adapter
 from backend.process_manager import ProcessManager
 from backend.secrets_store import SecretsStore
+from backend.tools.approval_queue import ApprovalQueue
 from backend.tools.registry import ToolRegistry
 from backend.tools.safe_tools import SafeToolExecutor
 
@@ -74,6 +75,7 @@ def create_app(
     tldr_cache_dir: Path | None = None,
     ollama_transport: httpx.AsyncBaseTransport | None = None,
     external_transport: httpx.AsyncBaseTransport | None = None,
+    helper_path: Path | None = None,
 ) -> FastAPI:
     """Create and configure the Tether FastAPI application."""
     ui_dir = Path(frontend_dir) if frontend_dir is not None else FRONTEND_DIR
@@ -92,7 +94,14 @@ def create_app(
             secrets_path=secrets_store.secrets_path,
             tldr_cache_dir=tldr_cache_dir,
         )
-        tool_registry = ToolRegistry(tool_executor)
+        approval_queue = ApprovalQueue(
+            db=db,
+            safe_tools=tool_executor,
+            os_adapter=adapter,
+            helper_path=helper_path or ROOT_HELPER_PATH,
+            on_event=pm.broadcast_event,
+        )
+        tool_registry = ToolRegistry(tool_executor, approval_queue=approval_queue)
         llm_manager = LLMManager(
             db=db,
             secrets_store=secrets_store,
@@ -107,6 +116,7 @@ def create_app(
         fastapi_app.state.db = db
         fastapi_app.state.process_manager = pm
         fastapi_app.state.secrets_store = secrets_store
+        fastapi_app.state.approval_queue = approval_queue
         fastapi_app.state.tool_registry = tool_registry
         fastapi_app.state.llm_manager = llm_manager
         try:
@@ -116,6 +126,7 @@ def create_app(
 
     fastapi_app = FastAPI(title=APP_NAME, lifespan=lifespan)
     fastapi_app.include_router(routes_actions.router)
+    fastapi_app.include_router(routes_approvals.router)
     fastapi_app.include_router(routes_chat.router)
 
     @fastapi_app.get("/", response_model=None)

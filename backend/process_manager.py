@@ -137,6 +137,11 @@ class ProcessManager:
         if self._status_subscribers:
             self._publish(self._status_subscribers, self._status_payload(action_id, runtime))
 
+    def broadcast_event(self, payload: dict[str, Any]) -> None:
+        """Broadcast a non-blocking JSON event to all /ws/status subscribers."""
+        if self._status_subscribers:
+            self._publish(self._status_subscribers, payload)
+
     def subscribe_logs(self, action_id: int) -> asyncio.Queue[dict[str, Any]]:
         """Subscribe to live log entries for a specific action."""
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_MAXSIZE)

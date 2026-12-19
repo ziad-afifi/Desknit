@@ -410,6 +410,7 @@ async def ws_status(websocket: WebSocket) -> None:
                 "type": "snapshot",
                 "statuses": {str(k): v for k, v in pm.get_all_statuses().items()},
                 "active_action_ids": pm.get_active_action_ids(),
+                "pending_approvals": websocket.app.state.db.count_pending_approvals(),
             }
         )
         await _pump_websocket(websocket, queue, lambda event: event)
