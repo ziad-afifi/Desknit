@@ -20,8 +20,11 @@ from backend.config import (
     PROJECT_ROOT,
     ROLLING_CHAT_BUFFER_SIZE,
     VALID_ACTION_CATEGORIES,
+    VALID_APPROVAL_REQUESTERS,
+    VALID_APPROVAL_STATUSES,
     VALID_CHAT_ROLES,
     VALID_LLM_PROVIDER_MODES,
+    VALID_RISK_LEVELS,
 )
 
 _FORBIDDEN_SETTING_SUBSTRINGS = ("api_key", "secret", "token", "password")
@@ -135,6 +138,58 @@ def _default_llm_settings() -> dict[str, Any]:
     }
 
 
+def _validate_approval_status(status: str) -> str:
+    if status not in VALID_APPROVAL_STATUSES:
+        allowed = ", ".join(VALID_APPROVAL_STATUSES)
+        raise ValueError(f"Invalid approval status {status!r}; expected one of: {allowed}")
+    return status
+
+
+def _validate_risk_level(risk_level: str) -> str:
+    if risk_level not in VALID_RISK_LEVELS:
+        allowed = ", ".join(VALID_RISK_LEVELS)
+        raise ValueError(f"Invalid risk_level {risk_level!r}; expected one of: {allowed}")
+    return risk_level
+
+
+def _validate_approval_requester(requester: str) -> str:
+    if requester not in VALID_APPROVAL_REQUESTERS:
+        allowed = ", ".join(VALID_APPROVAL_REQUESTERS)
+        raise ValueError(f"Invalid requester {requester!r}; expected one of: {allowed}")
+    return requester
+
+
+def _deserialize_arguments(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _row_to_approval(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "tool_name": row["tool_name"],
+        "arguments": _deserialize_arguments(row["arguments_json"]),
+        "summary": row["summary"],
+        "reason": row["reason"],
+        "cwd": row["cwd"],
+        "risk_level": row["risk_level"],
+        "requires_sudo": bool(row["requires_sudo"]),
+        "requester": row["requester"],
+        "status": row["status"],
+        "output": row["output"],
+        "error": row["error"],
+        "returncode": row["returncode"],
+        "created_at": row["created_at"],
+        "decided_at": row["decided_at"],
+        "executed_at": row["executed_at"],
+    }
+
+
 def _row_to_action(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": int(row["id"]),
@@ -234,6 +289,30 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 """
 
+_MIGRATION_3_SQL = """
+CREATE TABLE IF NOT EXISTS approval_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tool_name TEXT NOT NULL,
+    arguments_json TEXT NOT NULL DEFAULT '{}',
+    summary TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    cwd TEXT,
+    risk_level TEXT NOT NULL DEFAULT 'medium',
+    requires_sudo INTEGER NOT NULL DEFAULT 0,
+    requester TEXT NOT NULL DEFAULT 'User',
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    output TEXT,
+    error TEXT,
+    returncode INTEGER,
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    executed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_approval_requests_status_created
+    ON approval_requests(status, created_at DESC, id DESC);
+"""
+
 
 class Database:
     """Thin typed wrapper around stdlib sqlite3 for Tether persistence."""
@@ -291,6 +370,12 @@ class Database:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (2, _utc_now_iso()),
+                )
+            if 3 not in applied:
+                conn.executescript(_MIGRATION_3_SQL)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (3, _utc_now_iso()),
                 )
 
             self._seed_demo_if_needed(conn)
@@ -913,3 +998,137 @@ class Database:
                         (key, json.dumps(value), now),
                     )
         return self.get_llm_settings()
+
+    # --- Approval Queue (Phase 3) ---
+
+    def create_approval_request(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        summary: str,
+        *,
+        reason: str = "",
+        cwd: str | None = None,
+        risk_level: str = "medium",
+        requires_sudo: bool = False,
+        requester: str = "User",
+    ) -> dict[str, Any]:
+        """Insert a new Layer-2 approval request with status PENDING."""
+        clean_tool = _require_non_empty(tool_name, "tool_name")
+        clean_summary = _require_non_empty(summary, "summary")
+        if not isinstance(arguments, dict):
+            raise ValueError("arguments must be a dictionary")
+        clean_risk = _validate_risk_level(risk_level)
+        clean_requester = _validate_approval_requester(requester)
+        now = _utc_now_iso()
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO approval_requests (
+                    tool_name, arguments_json, summary, reason, cwd,
+                    risk_level, requires_sudo, requester, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                """,
+                (
+                    clean_tool,
+                    json.dumps(arguments),
+                    clean_summary,
+                    str(reason),
+                    cwd,
+                    clean_risk,
+                    int(bool(requires_sudo)),
+                    clean_requester,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM approval_requests WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return _row_to_approval(row)
+
+    def get_approval_request(self, approval_id: int) -> dict[str, Any] | None:
+        """Fetch a single approval request by ID."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM approval_requests WHERE id = ?", (approval_id,)
+            ).fetchone()
+        return _row_to_approval(row) if row else None
+
+    def list_approval_requests(
+        self, status: str | None = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """Return approval requests newest first, optionally filtered by status."""
+        if status is not None:
+            _validate_approval_status(status)
+        if limit <= 0:
+            return []
+        with self._connect() as conn:
+            if status is None:
+                rows = conn.execute(
+                    "SELECT * FROM approval_requests ORDER BY id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM approval_requests WHERE status = ? ORDER BY id DESC LIMIT ?",
+                    (status, int(limit)),
+                ).fetchall()
+        return [_row_to_approval(row) for row in rows]
+
+    def count_pending_approvals(self) -> int:
+        """Return the count of approval requests currently in PENDING status."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM approval_requests WHERE status = 'PENDING'"
+            ).fetchone()
+        return int(row["cnt"])
+
+    def transition_approval_status(
+        self,
+        approval_id: int,
+        expected_status: str,
+        new_status: str,
+        *,
+        output: str | None = None,
+        error: str | None = None,
+        returncode: int | None = None,
+        set_decided: bool = False,
+        set_executed: bool = False,
+    ) -> dict[str, Any] | None:
+        """Atomically transition an approval request using compare-and-swap on status.
+
+        Returns None when the row does not exist or its current status does not match
+        expected_status, preventing double-approval or double-execution races.
+        """
+        _validate_approval_status(expected_status)
+        _validate_approval_status(new_status)
+
+        now = _utc_now_iso()
+        updates: dict[str, Any] = {"status": new_status}
+        if output is not None:
+            updates["output"] = output
+        if error is not None:
+            updates["error"] = error
+        if returncode is not None:
+            updates["returncode"] = int(returncode)
+        if set_decided:
+            updates["decided_at"] = now
+        if set_executed:
+            updates["executed_at"] = now
+
+        assignments = ", ".join(f"{col} = ?" for col in updates)
+        params = [*updates.values(), int(approval_id), expected_status]
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE approval_requests SET {assignments} WHERE id = ? AND status = ?",
+                params,
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM approval_requests WHERE id = ?", (approval_id,)
+            ).fetchone()
+        return _row_to_approval(row) if row else None

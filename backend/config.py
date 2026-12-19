@@ -35,6 +35,16 @@ ROLLING_CHAT_BUFFER_SIZE = 6
 MAX_TOOL_ITERATIONS = 5
 VALID_LLM_PROVIDER_MODES = ("ollama", "external")
 VALID_CHAT_ROLES = ("user", "assistant", "tool")
+# Phase 3 approval queue and scoped root-helper constants
+VALID_APPROVAL_STATUSES = ("PENDING", "APPROVED", "REJECTED", "EXECUTED", "FAILED")
+VALID_RISK_LEVELS = ("medium", "high", "critical")
+VALID_APPROVAL_REQUESTERS = ("User", "Local Agent", "Remote Agent")
+APPROVAL_EXEC_TIMEOUT_SEC = 60.0
+APPROVAL_MAX_OUTPUT_CHARS = 16384
+ROOT_HELPER_PATH = Path("/usr/local/bin/tether-root-helper")
+ROOT_HELPER_READ_ACTIONS = ("read-sensors", "docker-status", "apt-check-updates")
+ROOT_HELPER_MUTATING_ACTIONS = ("restart-docker",)
+ROOT_HELPER_ALL_ACTIONS = ROOT_HELPER_READ_ACTIONS + ROOT_HELPER_MUTATING_ACTIONS
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 

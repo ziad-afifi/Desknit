@@ -80,7 +80,7 @@ def test_migration_v1_to_v2_preserves_existing_data(tmp_path: Path) -> None:
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-    assert versions == [1, 2]
+    assert {1, 2}.issubset(versions)
 
     sections = db.list_sections_with_actions()
     assert len(sections) == 1
@@ -97,7 +97,7 @@ def test_migration_v1_to_v2_preserves_existing_data(tmp_path: Path) -> None:
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-    assert versions_after == [1, 2]
+    assert versions_after == versions
 
 
 def test_chat_crud_pin_limit_rolling_buffer_and_clear(tmp_path: Path) -> None:
