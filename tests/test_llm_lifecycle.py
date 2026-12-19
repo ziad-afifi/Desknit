@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import platform
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -222,7 +224,8 @@ def test_context_window_order_and_no_duplicates(tmp_path: Path) -> None:
 
     # 1 system + 3 pinned + 6 rolling unpinned + 1 current user = 11 messages
     assert len(messages) == 11
-    assert messages[0] == {"role": "system", "content": TETHER_SYSTEM_PROMPT}
+    assert messages[0]["role"] == "system"
+    assert messages[0]["content"].startswith(TETHER_SYSTEM_PROMPT)
     assert [m["content"] for m in messages[1:4]] == ["pin-c", "pin-a", "pin-b"]
     assert [m["content"] for m in messages[4:10]] == [
         "unpinned-2",
@@ -235,6 +238,35 @@ def test_context_window_order_and_no_duplicates(tmp_path: Path) -> None:
     assert messages[10] == {"role": "user", "content": "current-question"}
     contents = [m["content"] for m in messages]
     assert len(contents) == len(set(contents))
+
+
+def test_build_context_messages_includes_runtime_context(tmp_path: Path) -> None:
+    db, _secrets, manager, _clock = _make_harness(tmp_path)
+    root_a = tmp_path / "workspace_a"
+    root_b = tmp_path / "workspace_b"
+    db.update_llm_settings({"allowed_roots": [str(root_a), str(root_b)]})
+
+    pinned_msg = db.add_chat_message("user", "pinned-note")
+    db.pin_chat_message(pinned_msg["id"])
+    db.add_chat_message("assistant", "rolling-reply")
+
+    messages = manager.build_context_messages("list my folder")
+
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert [m["content"] for m in messages[1:]] == [
+        "pinned-note",
+        "rolling-reply",
+        "list my folder",
+    ]
+    system_content = messages[0]["content"]
+    expected_os = platform.system() or sys.platform
+    expected_home = str(Path.home())
+    assert system_content.startswith(TETHER_SYSTEM_PROMPT)
+    assert "RUNTIME CONTEXT:" in system_content
+    assert f"- OS: {expected_os}" in system_content
+    assert f"- Home directory (~): {expected_home}" in system_content
+    assert f"- Allowed workspace roots: {root_a}, {root_b}" in system_content
+    assert "Never guess /home/user." in system_content
 
 
 async def test_ollama_tool_calling_loop_creates_dir_and_persists(tmp_path: Path) -> None:

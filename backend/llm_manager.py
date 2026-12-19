@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import platform
 import re
+import sys
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -144,6 +147,28 @@ def parse_keep_alive_seconds(keep_alive: str | int | float) -> float:
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _build_system_prompt(settings: dict[str, Any]) -> str:
+    """Append compact runtime environment context without secrets or env vars."""
+    os_name = platform.system() or sys.platform
+    home_dir = Path.home()
+    raw_roots = settings.get("allowed_roots")
+    if isinstance(raw_roots, list):
+        roots = [str(r).strip() for r in raw_roots if str(r).strip()]
+    else:
+        roots = []
+    roots_display = ", ".join(roots) if roots else "(none configured)"
+    example_path = home_dir / "folder"
+    return (
+        f"{TETHER_SYSTEM_PROMPT}\n\n"
+        f"RUNTIME CONTEXT:\n"
+        f"- OS: {os_name}\n"
+        f"- Home directory (~): {home_dir}\n"
+        f"- Allowed workspace roots: {roots_display}\n"
+        f"Use paths inside the allowed workspace roots above "
+        f"(e.g., ~/folder resolves to {example_path}). Never guess /home/user."
+    )
 
 
 def _is_local_host(base_url: str) -> bool:
@@ -609,9 +634,15 @@ class LLMManager:
         self._mark_ollama_active()
         return await self.get_status()
 
-    def build_context_messages(self, user_message: str) -> list[dict[str, Any]]:
+    def build_context_messages(
+        self,
+        user_message: str,
+        settings: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         """Assemble context strictly as: system -> pinned (<=5) -> rolling unpinned -> user."""
-        messages: list[dict[str, Any]] = [{"role": "system", "content": TETHER_SYSTEM_PROMPT}]
+        effective_settings = settings if settings is not None else self.db.get_llm_settings()
+        system_prompt = _build_system_prompt(effective_settings)
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         pinned = self.db.list_pinned_messages()
         pinned_ids = {msg["id"] for msg in pinned}
         for msg in pinned:
@@ -653,7 +684,7 @@ class LLMManager:
             num_ctx = settings["ollama_num_ctx"]
 
         # Build context before persisting so the current user message appears exactly once.
-        messages = self.build_context_messages(clean_user_message)
+        messages = self.build_context_messages(clean_user_message, settings=settings)
         tools = self.tool_registry.get_openai_tool_schemas()
         temperature = float(settings["ollama_temperature"])
         traces: list[dict[str, Any]] = []
