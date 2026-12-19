@@ -121,6 +121,9 @@ class LLMResponse:
     content: str
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     model: str = ""
+    # Provider-specific top-level assistant message fields (e.g., reasoning_content, extra_content)
+    # needed to echo back cleanly on subsequent turns of a multi-turn tool loop.
+    extra_message_fields: dict[str, Any] = field(default_factory=dict)
 
 
 def parse_keep_alive_seconds(keep_alive: str | int | float) -> float:
@@ -187,33 +190,52 @@ def _normalize_tool_calls(raw_calls: Any) -> list[dict[str, Any]]:
         raw_id = call.get("id")
         call_id = raw_id if isinstance(raw_id, str) and raw_id.strip() else f"call_{idx}"
         arguments = _decode_arguments(fn.get("arguments"))
-        normalized.append({"id": call_id, "name": name.strip(), "arguments": arguments})
+        extra_fields = {
+            k: v for k, v in call.items() if k not in {"id", "type", "function"}
+        }
+        entry: dict[str, Any] = {
+            "id": call_id,
+            "name": name.strip(),
+            "arguments": arguments,
+        }
+        # Preserve provider metadata (e.g., extra_content/thought_signature) for Turn 2 replay.
+        if extra_fields:
+            entry["extra"] = extra_fields
+        normalized.append(entry)
     return normalized
+
+
+_NON_OLLAMA_KEYS = frozenset({"extra_content", "reasoning_content"})
 
 
 def _normalize_messages_for_ollama(
     messages: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Copy messages ensuring tool_calls[].function.arguments are dicts for Ollama."""
+    """Copy messages ensuring tool_calls[].function.arguments are dicts for Ollama.
+
+    Also strips non-Ollama provider fields (extra_content, reasoning_content) from
+    messages and tool-call entries so Ollama payloads stay strictly clean.
+    """
     prepared: list[dict[str, Any]] = []
     for msg in messages:
-        tool_calls = msg.get("tool_calls")
-        if msg.get("role") == "assistant" and isinstance(tool_calls, list):
+        new_msg = {k: v for k, v in msg.items() if k not in _NON_OLLAMA_KEYS}
+        tool_calls = new_msg.get("tool_calls")
+        if new_msg.get("role") == "assistant" and isinstance(tool_calls, list):
             new_calls: list[dict[str, Any]] = []
             for call in tool_calls:
-                if isinstance(call, dict) and isinstance(call.get("function"), dict):
-                    fn = dict(call["function"])
-                    fn["arguments"] = _decode_arguments(fn.get("arguments"))
-                    new_call = dict(call)
-                    new_call["function"] = fn
+                if isinstance(call, dict):
+                    new_call = {
+                        k: v for k, v in call.items() if k not in _NON_OLLAMA_KEYS
+                    }
+                    if isinstance(new_call.get("function"), dict):
+                        fn = dict(new_call["function"])
+                        fn["arguments"] = _decode_arguments(fn.get("arguments"))
+                        new_call["function"] = fn
                     new_calls.append(new_call)
                 else:
                     new_calls.append(call)
-            new_msg = dict(msg)
             new_msg["tool_calls"] = new_calls
-            prepared.append(new_msg)
-        else:
-            prepared.append(msg)
+        prepared.append(new_msg)
     return prepared
 
 
@@ -303,10 +325,16 @@ class OllamaProvider(BaseLLMProvider):
             content = str(content)
         tool_calls = _normalize_tool_calls(message.get("tool_calls", []))
         model_name = data.get("model") if isinstance(data, dict) else self.model
+        extra_message_fields = {
+            k: v
+            for k, v in message.items()
+            if k not in {"role", "content", "tool_calls"}
+        }
         return LLMResponse(
             content=content,
             tool_calls=tool_calls,
             model=model_name or self.model,
+            extra_message_fields=extra_message_fields,
         )
 
     async def wake(self) -> None:
@@ -446,10 +474,16 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             content = str(content)
         tool_calls = _normalize_tool_calls(message.get("tool_calls", []))
         model_name = data.get("model") if isinstance(data, dict) else self.model
+        extra_message_fields = {
+            k: v
+            for k, v in message.items()
+            if k not in {"role", "content", "tool_calls"}
+        }
         return LLMResponse(
             content=content,
             tool_calls=tool_calls,
             model=model_name or self.model,
+            extra_message_fields=extra_message_fields,
         )
 
 
@@ -639,21 +673,38 @@ class LLMManager:
                 assistant_text = response.content.strip()
                 break
 
+            assistant_tool_calls: list[dict[str, Any]] = []
+            for tc in response.tool_calls:
+                extra = tc.get("extra")
+                extra_dict = extra if isinstance(extra, dict) else {}
+                # Replay provider metadata (e.g., extra_content/thought_signature) in-flight
+                # without allowing it to overwrite core OpenAI tool-call fields.
+                assistant_tool_calls.append(
+                    {
+                        **{
+                            k: v
+                            for k, v in extra_dict.items()
+                            if k not in {"id", "type", "function"}
+                        },
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {
+                            "name": tc["name"],
+                            "arguments": json.dumps(tc["arguments"]),
+                        },
+                    }
+                )
+            safe_extra_message_fields = {
+                k: v
+                for k, v in response.extra_message_fields.items()
+                if k not in {"role", "content", "tool_calls"}
+            }
             messages.append(
                 {
+                    **safe_extra_message_fields,
                     "role": "assistant",
                     "content": response.content or "",
-                    "tool_calls": [
-                        {
-                            "id": tc["id"],
-                            "type": "function",
-                            "function": {
-                                "name": tc["name"],
-                                "arguments": json.dumps(tc["arguments"]),
-                            },
-                        }
-                        for tc in response.tool_calls
-                    ],
+                    "tool_calls": assistant_tool_calls,
                 }
             )
             for tc in response.tool_calls:

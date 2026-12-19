@@ -19,6 +19,7 @@ from backend.llm_manager import (
     LLMManager,
     LLMSleepingError,
     LLMState,
+    _normalize_messages_for_ollama,
     parse_keep_alive_seconds,
 )
 from backend.os_adapters import get_os_adapter
@@ -408,3 +409,118 @@ async def test_external_provider_tool_loop_missing_key_and_secret_redaction(
     assert exc_info.value.status_code == 401
     assert exc_info.value.error_code == "LLM_API_ERROR"
     assert secret_key not in str(exc_info.value)
+
+
+async def test_external_provider_preserves_extra_content_and_reasoning_content(
+    tmp_path: Path,
+) -> None:
+    call_count = 0
+    turn2_assistant_msg: dict[str, Any] = {}
+
+    def external_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count, turn2_assistant_msg
+        call_count += 1
+        if call_count == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "model": "gemini-3.5-flash-lite",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "reasoning_content": "Need to check system health first.",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_sig_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_system_health",
+                                            "arguments": "{}",
+                                        },
+                                        "extra_content": {
+                                            "google": {"thought_signature": "sig-abc"}
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ],
+                },
+            )
+        payload = json.loads(request.content.decode("utf-8"))
+        turn2_assistant_msg = next(
+            m for m in payload["messages"] if m["role"] == "assistant" and m.get("tool_calls")
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": "gemini-3.5-flash-lite",
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "Health looks good.",
+                        }
+                    }
+                ],
+            },
+        )
+
+    db, secrets, manager, _clock = _make_harness(tmp_path, external_handler=external_handler)
+    db.update_llm_settings(
+        {
+            "provider_mode": "external",
+            "external_provider_label": "Gemini",
+            "external_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "external_model_name": "gemini-3.5-flash-lite",
+        }
+    )
+    secrets.set_secret("external_api_key", "sk-gemini-test-key")
+
+    reply = await manager.chat("check health", caller="ui")
+
+    assert call_count == 2
+    assert turn2_assistant_msg["reasoning_content"] == "Need to check system health first."
+    assert turn2_assistant_msg["tool_calls"][0]["extra_content"] == {
+        "google": {"thought_signature": "sig-abc"}
+    }
+    assert reply["assistant_message"]["content"] == "Health looks good."
+    assert len(reply["tool_traces"]) == 1
+    assert "extra_content" not in reply["tool_traces"][0]
+    assert "extra" not in reply["tool_traces"][0]
+    persisted = db.list_chat_messages()
+    assistant_row = next(m for m in persisted if m["role"] == "assistant")
+    assert "extra_content" not in json.dumps(assistant_row["tool_calls"])
+
+
+def test_normalize_messages_for_ollama_strips_extra_provider_fields() -> None:
+    original = [
+        {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "internal thought",
+            "extra_content": {"google": {"thought_signature": "sig-xyz"}},
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "get_system_health", "arguments": "{}"},
+                    "extra_content": {"google": {"thought_signature": "sig-xyz"}},
+                    "reasoning_content": "call thought",
+                }
+            ],
+        }
+    ]
+
+    normalized = _normalize_messages_for_ollama(original)
+
+    assert "extra_content" not in normalized[0]
+    assert "reasoning_content" not in normalized[0]
+    assert "extra_content" not in normalized[0]["tool_calls"][0]
+    assert "reasoning_content" not in normalized[0]["tool_calls"][0]
+    assert normalized[0]["tool_calls"][0]["function"]["arguments"] == {}
+    # Original input remains untouched.
+    assert "extra_content" in original[0]
+    assert "extra_content" in original[0]["tool_calls"][0]
