@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from backend.os_adapters import get_os_adapter
@@ -22,6 +23,18 @@ VALID_ACTION_CATEGORIES = (
     "seeder",
     "custom",
 )
+# Phase 2 LLM worker and chat memory defaults
+OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+OLLAMA_DEFAULT_MODEL = "tether-worker"
+OLLAMA_FALLBACK_MODEL = "qwen2.5:1.5b"
+OLLAMA_DEFAULT_KEEP_ALIVE = "3m"
+OLLAMA_DEFAULT_NUM_CTX = 3072
+OLLAMA_DEFAULT_TEMPERATURE = 0.15
+MAX_PINNED_MESSAGES = 5
+ROLLING_CHAT_BUFFER_SIZE = 6
+MAX_TOOL_ITERATIONS = 5
+VALID_LLM_PROVIDER_MODES = ("ollama", "external")
+VALID_CHAT_ROLES = ("user", "assistant", "tool")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
@@ -42,3 +55,23 @@ def get_db_path() -> Path:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         return db_path
     return get_data_dir() / "tether.db"
+
+
+def get_secrets_path() -> Path:
+    """Return the secrets JSON file path, ensuring its parent directory exists."""
+    env_secrets = os.environ.get("TETHER_SECRETS_PATH")
+    if env_secrets:
+        secrets_path = Path(env_secrets)
+        secrets_path.parent.mkdir(parents=True, exist_ok=True)
+        return secrets_path
+    return get_data_dir() / "secrets.json"
+
+
+def get_tldr_cache_dir() -> Path:
+    """Return the local offline tldr-pages cache directory path."""
+    env_tldr = os.environ.get("TETHER_TLDR_DIR")
+    if env_tldr:
+        return Path(env_tldr)
+    if sys.platform == "win32":
+        return get_data_dir() / "tldr"
+    return Path.home() / ".local" / "share" / "tether" / "tldr"

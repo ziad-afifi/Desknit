@@ -10,7 +10,25 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from backend.config import PROJECT_ROOT, VALID_ACTION_CATEGORIES
+from backend.config import (
+    MAX_PINNED_MESSAGES,
+    OLLAMA_DEFAULT_BASE_URL,
+    OLLAMA_DEFAULT_KEEP_ALIVE,
+    OLLAMA_DEFAULT_MODEL,
+    OLLAMA_DEFAULT_NUM_CTX,
+    OLLAMA_DEFAULT_TEMPERATURE,
+    PROJECT_ROOT,
+    ROLLING_CHAT_BUFFER_SIZE,
+    VALID_ACTION_CATEGORIES,
+    VALID_CHAT_ROLES,
+    VALID_LLM_PROVIDER_MODES,
+)
+
+_FORBIDDEN_SETTING_SUBSTRINGS = ("api_key", "secret", "token", "password")
+
+
+class PinLimitExceededError(ValueError):
+    """Raised when attempting to exceed MAX_PINNED_MESSAGES."""
 
 
 def _utc_now_iso() -> str:
@@ -59,6 +77,61 @@ def _row_to_section(row: sqlite3.Row) -> dict[str, Any]:
         "is_collapsed": bool(row["is_collapsed"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+    }
+
+
+def _validate_chat_role(role: str) -> str:
+    if role not in VALID_CHAT_ROLES:
+        allowed = ", ".join(VALID_CHAT_ROLES)
+        raise ValueError(f"Invalid chat role {role!r}; expected one of: {allowed}")
+    return role
+
+
+def _serialize_tool_calls(tool_calls: list[dict[str, Any]] | None) -> str | None:
+    if tool_calls is None:
+        return None
+    if not isinstance(tool_calls, list):
+        raise ValueError("tool_calls must be a list of objects or None")
+    return json.dumps(tool_calls)
+
+
+def _deserialize_tool_calls(raw: str | None) -> list[dict[str, Any]] | None:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, list) else None
+
+
+def _row_to_chat_message(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "role": row["role"],
+        "content": row["content"],
+        "tool_calls": _deserialize_tool_calls(row["tool_calls_json"]),
+        "tool_name": row["tool_name"],
+        "is_pinned": bool(row["is_pinned"]),
+        "pinned_at": row["pinned_at"],
+        "created_at": row["created_at"],
+    }
+
+
+def _default_llm_settings() -> dict[str, Any]:
+    return {
+        "provider_mode": "ollama",
+        "llm_enabled": True,
+        "ollama_base_url": OLLAMA_DEFAULT_BASE_URL,
+        "ollama_model": OLLAMA_DEFAULT_MODEL,
+        "ollama_keep_alive": OLLAMA_DEFAULT_KEEP_ALIVE,
+        "ollama_num_ctx": OLLAMA_DEFAULT_NUM_CTX,
+        "ollama_temperature": OLLAMA_DEFAULT_TEMPERATURE,
+        "auto_wake_for_agents": False,
+        "external_provider_label": "",
+        "external_base_url": "",
+        "external_model_name": "",
+        "allowed_roots": [str(Path.home())],
     }
 
 
@@ -139,6 +212,28 @@ CREATE INDEX IF NOT EXISTS idx_actions_section_sort
     ON actions(section_id, sort_order, id);
 """
 
+_MIGRATION_2_SQL = """
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    tool_calls_json TEXT,
+    tool_name TEXT,
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    pinned_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_pinned
+    ON chat_messages(is_pinned, pinned_at, id);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
 
 class Database:
     """Thin typed wrapper around stdlib sqlite3 for Tether persistence."""
@@ -190,6 +285,12 @@ class Database:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (1, _utc_now_iso()),
+                )
+            if 2 not in applied:
+                conn.executescript(_MIGRATION_2_SQL)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (2, _utc_now_iso()),
                 )
 
             self._seed_demo_if_needed(conn)
@@ -568,3 +669,247 @@ class Database:
         section = _row_to_section(section_row)
         section["actions"] = [_row_to_action(row) for row in action_rows]
         return section
+
+    # --- Chat Messages & Pinned Memory (Phase 2) ---
+
+    def add_chat_message(
+        self,
+        role: str,
+        content: str,
+        tool_calls: list[dict[str, Any]] | None = None,
+        tool_name: str | None = None,
+        is_pinned: bool = False,
+    ) -> dict[str, Any]:
+        """Insert a chat message, enforcing role validation and the pinned message cap."""
+        clean_role = _validate_chat_role(role)
+        if not isinstance(content, str):
+            raise ValueError("content must be a string")
+        tool_calls_json = _serialize_tool_calls(tool_calls)
+        now = _utc_now_iso()
+
+        with self._connect() as conn:
+            if is_pinned:
+                pinned_count = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM chat_messages WHERE is_pinned = 1"
+                    ).fetchone()["cnt"]
+                )
+                if pinned_count >= MAX_PINNED_MESSAGES:
+                    raise PinLimitExceededError(
+                        f"Maximum {MAX_PINNED_MESSAGES} pinned messages allowed"
+                    )
+            pinned_at = now if is_pinned else None
+            cursor = conn.execute(
+                """
+                INSERT INTO chat_messages (
+                    role, content, tool_calls_json, tool_name, is_pinned, pinned_at, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_role,
+                    content,
+                    tool_calls_json,
+                    tool_name,
+                    int(bool(is_pinned)),
+                    pinned_at,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_messages WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return _row_to_chat_message(row)
+
+    def get_chat_message(self, message_id: int) -> dict[str, Any] | None:
+        """Fetch a single chat message by ID."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM chat_messages WHERE id = ?", (message_id,)
+            ).fetchone()
+        return _row_to_chat_message(row) if row else None
+
+    def list_chat_messages(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Return up to `limit` most recent chat messages in chronological order."""
+        if limit <= 0:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?
+                )
+                ORDER BY id ASC
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [_row_to_chat_message(row) for row in rows]
+
+    def list_pinned_messages(self) -> list[dict[str, Any]]:
+        """Return all pinned chat messages ordered by pin time then ID."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chat_messages WHERE is_pinned = 1 ORDER BY pinned_at ASC, id ASC"
+            ).fetchall()
+        return [_row_to_chat_message(row) for row in rows]
+
+    def get_pinned_count(self) -> int:
+        """Return the number of currently pinned chat messages."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM chat_messages WHERE is_pinned = 1"
+            ).fetchone()
+        return int(row["cnt"])
+
+    def get_rolling_unpinned_messages(
+        self, limit: int = ROLLING_CHAT_BUFFER_SIZE
+    ) -> list[dict[str, Any]]:
+        """Return the last `limit` unpinned user/assistant messages in chronological order."""
+        if limit <= 0:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT * FROM chat_messages
+                    WHERE is_pinned = 0 AND role IN ('user', 'assistant')
+                    ORDER BY id DESC
+                    LIMIT ?
+                )
+                ORDER BY id ASC
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [_row_to_chat_message(row) for row in rows]
+
+    def pin_chat_message(self, message_id: int) -> dict[str, Any] | None:
+        """Pin a chat message by ID (idempotent), enforcing MAX_PINNED_MESSAGES."""
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM chat_messages WHERE id = ?", (message_id,)
+            ).fetchone()
+            if existing is None:
+                return None
+            if bool(existing["is_pinned"]):
+                return _row_to_chat_message(existing)
+            pinned_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM chat_messages WHERE is_pinned = 1"
+                ).fetchone()["cnt"]
+            )
+            if pinned_count >= MAX_PINNED_MESSAGES:
+                raise PinLimitExceededError(
+                    f"Maximum {MAX_PINNED_MESSAGES} pinned messages allowed"
+                )
+            conn.execute(
+                "UPDATE chat_messages SET is_pinned = 1, pinned_at = ? WHERE id = ?",
+                (_utc_now_iso(), message_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_messages WHERE id = ?", (message_id,)
+            ).fetchone()
+        return _row_to_chat_message(row)
+
+    def unpin_chat_message(self, message_id: int) -> dict[str, Any] | None:
+        """Unpin a chat message by ID."""
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM chat_messages WHERE id = ?", (message_id,)
+            ).fetchone()
+            if existing is None:
+                return None
+            conn.execute(
+                "UPDATE chat_messages SET is_pinned = 0, pinned_at = NULL WHERE id = ?",
+                (message_id,),
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_messages WHERE id = ?", (message_id,)
+            ).fetchone()
+        return _row_to_chat_message(row)
+
+    def clear_chat_messages(self, include_pinned: bool = False) -> int:
+        """Delete unpinned chat messages, or all messages when include_pinned is True."""
+        with self._connect() as conn:
+            if include_pinned:
+                cursor = conn.execute("DELETE FROM chat_messages")
+            else:
+                cursor = conn.execute("DELETE FROM chat_messages WHERE is_pinned = 0")
+            return cursor.rowcount
+
+    # --- Non-Secret LLM Settings (Phase 2) ---
+
+    def get_llm_settings(self) -> dict[str, Any]:
+        """Return default LLM settings merged with persisted non-secret overrides."""
+        settings = _default_llm_settings()
+        with self._connect() as conn:
+            rows = conn.execute("SELECT key, value_json FROM app_settings").fetchall()
+        for row in rows:
+            key = row["key"]
+            if key not in settings:
+                continue
+            try:
+                settings[key] = json.loads(row["value_json"])
+            except json.JSONDecodeError:
+                continue
+        return settings
+
+    def update_llm_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Validate and persist non-secret LLM settings, rejecting secret-like keys."""
+        defaults = _default_llm_settings()
+        validated: dict[str, Any] = {}
+
+        for key, value in updates.items():
+            lower_key = str(key).lower()
+            if any(part in lower_key for part in _FORBIDDEN_SETTING_SUBSTRINGS):
+                raise ValueError("Secrets must be stored in SecretsStore, not SQLite")
+            if key not in defaults:
+                continue
+
+            if key == "provider_mode":
+                if value not in VALID_LLM_PROVIDER_MODES:
+                    allowed = ", ".join(VALID_LLM_PROVIDER_MODES)
+                    raise ValueError(
+                        f"Invalid provider_mode {value!r}; expected one of: {allowed}"
+                    )
+                validated[key] = value
+            elif key in {"llm_enabled", "auto_wake_for_agents"}:
+                if not isinstance(value, bool):
+                    raise ValueError(f"{key} must be a boolean")
+                validated[key] = value
+            elif key == "ollama_num_ctx":
+                if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                    raise ValueError("ollama_num_ctx must be a positive integer")
+                validated[key] = value
+            elif key == "ollama_temperature":
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError("ollama_temperature must be a number between 0.0 and 2.0")
+                temp = float(value)
+                if not (0.0 <= temp <= 2.0):
+                    raise ValueError("ollama_temperature must be a number between 0.0 and 2.0")
+                validated[key] = temp
+            elif key == "allowed_roots":
+                if not isinstance(value, list) or not all(
+                    isinstance(item, str) and item.strip() for item in value
+                ):
+                    raise ValueError("allowed_roots must be a list of non-empty strings")
+                validated[key] = [item.strip() for item in value]
+            else:
+                if not isinstance(value, str):
+                    raise ValueError(f"{key} must be a string")
+                validated[key] = value.strip()
+
+        if validated:
+            now = _utc_now_iso()
+            with self._connect() as conn:
+                for key, value in validated.items():
+                    conn.execute(
+                        """
+                        INSERT INTO app_settings (key, value_json, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            value_json = excluded.value_json,
+                            updated_at = excluded.updated_at
+                        """,
+                        (key, json.dumps(value), now),
+                    )
+        return self.get_llm_settings()

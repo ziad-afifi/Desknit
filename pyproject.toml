@@ -16,13 +16,13 @@ dependencies = [
     "psutil",
     "pywebview",
     "pyyaml",
+    "httpx",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
     "pytest-asyncio",
-    "httpx",
     "ruff",
 ]
 
