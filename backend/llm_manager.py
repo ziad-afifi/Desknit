@@ -1,0 +1,701 @@
+"""Provider-agnostic LLM worker, lifecycle state machine, and bounded tool loop."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from backend.config import (
+    MAX_TOOL_ITERATIONS,
+    OLLAMA_DEFAULT_KEEP_ALIVE,
+    OLLAMA_DEFAULT_NUM_CTX,
+    ROLLING_CHAT_BUFFER_SIZE,
+)
+from backend.db import Database
+from backend.secrets_store import SecretsStore
+from backend.tools.registry import ToolRegistry
+
+_DEFAULT_KEEP_ALIVE_SEC = 180.0
+_PS_PROBE_TIMEOUT_SEC = 2.0
+_CHAT_TIMEOUT_SEC = 120.0
+_CONNECT_TIMEOUT_SEC = 5.0
+_MAX_ERROR_DETAIL_CHARS = 300
+_EXTERNAL_API_KEY_SECRET = "external_api_key"
+_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*$", re.IGNORECASE)
+_UNIT_MULTIPLIERS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+TETHER_SYSTEM_PROMPT = """\
+You are Tether Worker, a concise, strictly controlled local device assistant \
+running inside the Tether desktop app.
+
+CORE RULES (NON-NEGOTIABLE):
+1. NEVER act autonomously. Only perform the exact task requested in the latest \
+user or agent message.
+2. NEVER invent or guess OS command flags. If you are unsure about a Linux/Ubuntu \
+or Windows CLI flag, ALWAYS call lookup_tldr(command_name) first.
+3. ALWAYS prefer Layer-1 Typed Tools (list_dir, create_dir, read_file, write_file, \
+get_system_health, list_sections_and_actions, run_action, stop_action, \
+get_action_logs, docker_list, docker_start, docker_stop, lookup_tldr) over raw \
+shell commands.
+4. For ANY destructive action (deleting files/folders), privileged action \
+(sudo/admin), or shell command not covered by Layer-1 tools, NEVER claim you \
+already executed it.
+5. NEVER operate outside the user's allowed workspace roots unless explicitly approved.
+6. If a request is ambiguous or dangerous, ask one short clarifying question instead \
+of guessing.
+7. Language: Reply in the same language the user used (Arabic or English), keeping \
+file paths, flags, and command outputs exact and untranslated.
+8. Brevity: Be direct and factual. State what tool ran and the exact result—no filler.\
+"""
+
+
+class LLMState(StrEnum):
+    """Explicit runtime lifecycle states for the Tether LLM worker."""
+
+    OFF = "OFF"
+    IDLE = "IDLE"
+    ACTIVE = "ACTIVE"
+    API_READY = "API: READY"
+
+
+class LLMError(RuntimeError):
+    """Base typed error carrying HTTP status and machine-readable error code."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 500,
+        error_code: str = "LLM_ERROR",
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+
+
+class LLMDisabledError(LLMError):
+    """Raised when the master LLM toggle is OFF."""
+
+    def __init__(self, message: str = "LLM is disabled (OFF)") -> None:
+        super().__init__(message, status_code=503, error_code="LLM_DISABLED")
+
+
+class LLMSleepingError(LLMError):
+    """Raised when Ollama is IDLE and an agent calls without auto-wake enabled."""
+
+    def __init__(
+        self,
+        message: str = "LLM is sleeping (IDLE) and Auto-Wake for Agents is OFF",
+    ) -> None:
+        super().__init__(message, status_code=503, error_code="LLM_SLEEPING")
+
+
+class LLMUnavailableError(LLMError):
+    """Raised when the configured LLM endpoint cannot be reached or fails."""
+
+    def __init__(self, message: str = "LLM service is unavailable") -> None:
+        super().__init__(message, status_code=503, error_code="LLM_UNAVAILABLE")
+
+
+class LLMConfigError(LLMError):
+    """Raised when required provider configuration or credentials are missing."""
+
+    def __init__(self, message: str = "LLM provider configuration is incomplete") -> None:
+        super().__init__(message, status_code=400, error_code="LLM_CONFIG_ERROR")
+
+
+@dataclass
+class LLMResponse:
+    """Normalized provider response used by the orchestrator tool loop."""
+
+    content: str
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    model: str = ""
+
+
+def parse_keep_alive_seconds(keep_alive: str | int | float) -> float:
+    """Parse an Ollama keep_alive duration (e.g. '3m', '90s', '1h', '0') into seconds."""
+    if isinstance(keep_alive, bool):
+        return _DEFAULT_KEEP_ALIVE_SEC
+    if isinstance(keep_alive, (int, float)):
+        return max(0.0, float(keep_alive))
+    if not isinstance(keep_alive, str):
+        return _DEFAULT_KEEP_ALIVE_SEC
+    match = _DURATION_RE.match(keep_alive)
+    if not match:
+        return _DEFAULT_KEEP_ALIVE_SEC
+    amount = float(match.group(1))
+    unit = match.group(2).lower()
+    return amount * _UNIT_MULTIPLIERS[unit]
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _is_local_host(base_url: str) -> bool:
+    host = (urlparse(base_url).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost"}
+
+
+def _truncate_detail(text: str, *, secret_to_redact: str = "") -> str:
+    cleaned = text.strip()
+    if secret_to_redact:
+        cleaned = cleaned.replace(secret_to_redact, "[REDACTED]")
+    if len(cleaned) > _MAX_ERROR_DETAIL_CHARS:
+        return f"{cleaned[:_MAX_ERROR_DETAIL_CHARS]}..."
+    return cleaned
+
+
+def _decode_arguments(raw_args: Any) -> dict[str, Any]:
+    if isinstance(raw_args, dict):
+        return raw_args
+    if isinstance(raw_args, str):
+        if not raw_args.strip():
+            return {}
+        try:
+            parsed = json.loads(raw_args)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _normalize_tool_calls(raw_calls: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_calls, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for idx, call in enumerate(raw_calls):
+        if not isinstance(call, dict):
+            continue
+        fn = call.get("function")
+        if not isinstance(fn, dict):
+            continue
+        name = fn.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        raw_id = call.get("id")
+        call_id = raw_id if isinstance(raw_id, str) and raw_id.strip() else f"call_{idx}"
+        arguments = _decode_arguments(fn.get("arguments"))
+        normalized.append({"id": call_id, "name": name.strip(), "arguments": arguments})
+    return normalized
+
+
+def _normalize_messages_for_ollama(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Copy messages ensuring tool_calls[].function.arguments are dicts for Ollama."""
+    prepared: list[dict[str, Any]] = []
+    for msg in messages:
+        tool_calls = msg.get("tool_calls")
+        if msg.get("role") == "assistant" and isinstance(tool_calls, list):
+            new_calls: list[dict[str, Any]] = []
+            for call in tool_calls:
+                if isinstance(call, dict) and isinstance(call.get("function"), dict):
+                    fn = dict(call["function"])
+                    fn["arguments"] = _decode_arguments(fn.get("arguments"))
+                    new_call = dict(call)
+                    new_call["function"] = fn
+                    new_calls.append(new_call)
+                else:
+                    new_calls.append(call)
+            new_msg = dict(msg)
+            new_msg["tool_calls"] = new_calls
+            prepared.append(new_msg)
+        else:
+            prepared.append(msg)
+    return prepared
+
+
+class BaseLLMProvider(ABC):
+    """Abstract provider interface normalizing Ollama and OpenAI-compatible backends."""
+
+    @abstractmethod
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        temperature: float,
+        num_ctx: int | None = None,
+    ) -> LLMResponse:
+        """Send a chat completion request and return a normalized LLMResponse."""
+
+
+class OllamaProvider(BaseLLMProvider):
+    """Mode A provider targeting the local Ollama HTTP API."""
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        keep_alive: str = OLLAMA_DEFAULT_KEEP_ALIVE,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.keep_alive = keep_alive
+        self._transport = transport
+
+    def _client(self, timeout: httpx.Timeout | float | None = None) -> httpx.AsyncClient:
+        effective_timeout = (
+            timeout
+            if timeout is not None
+            else httpx.Timeout(_CHAT_TIMEOUT_SEC, connect=_CONNECT_TIMEOUT_SEC)
+        )
+        # Never let HTTP_PROXY/HTTPS_PROXY intercept loopback traffic to Ollama.
+        return httpx.AsyncClient(
+            trust_env=False,
+            timeout=effective_timeout,
+            transport=self._transport,
+        )
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        temperature: float,
+        num_ctx: int | None = None,
+    ) -> LLMResponse:
+        payload = {
+            "model": self.model,
+            "messages": _normalize_messages_for_ollama(messages),
+            "tools": tools,
+            "stream": False,
+            "keep_alive": self.keep_alive,
+            "options": {
+                "num_ctx": num_ctx or OLLAMA_DEFAULT_NUM_CTX,
+                "temperature": temperature,
+            },
+        }
+        url = f"{self.base_url}/api/chat"
+        try:
+            async with self._client() as client:
+                resp = await client.post(url, json=payload)
+        except httpx.RequestError as exc:
+            raise LLMUnavailableError(
+                f"Local Ollama service is unreachable at {self.base_url}: {exc}"
+            ) from exc
+
+        if resp.status_code >= 400:
+            detail = _truncate_detail(resp.text)
+            raise LLMUnavailableError(
+                f"Local Ollama returned HTTP {resp.status_code}: {detail}"
+            )
+
+        data = resp.json()
+        message = data.get("message") if isinstance(data, dict) else {}
+        if not isinstance(message, dict):
+            message = {}
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            content = str(content)
+        tool_calls = _normalize_tool_calls(message.get("tool_calls", []))
+        model_name = data.get("model") if isinstance(data, dict) else self.model
+        return LLMResponse(
+            content=content,
+            tool_calls=tool_calls,
+            model=model_name or self.model,
+        )
+
+    async def wake(self) -> None:
+        """Load the configured Ollama model into memory without generating text."""
+        payload = {
+            "model": self.model,
+            "prompt": "",
+            "keep_alive": self.keep_alive,
+            "stream": False,
+        }
+        url = f"{self.base_url}/api/generate"
+        try:
+            async with self._client() as client:
+                resp = await client.post(url, json=payload)
+        except httpx.RequestError as exc:
+            raise LLMUnavailableError(
+                f"Local Ollama service is unreachable at {self.base_url}: {exc}"
+            ) from exc
+
+        if resp.status_code >= 400:
+            detail = _truncate_detail(resp.text)
+            raise LLMUnavailableError(
+                f"Local Ollama failed to wake (HTTP {resp.status_code}): {detail}"
+            )
+
+    async def unload(self) -> None:
+        """Request Ollama to unload the model immediately; ignore connection failures."""
+        payload = {
+            "model": self.model,
+            "prompt": "",
+            "keep_alive": 0,
+            "stream": False,
+        }
+        url = f"{self.base_url}/api/generate"
+        try:
+            async with self._client(timeout=_CONNECT_TIMEOUT_SEC) as client:
+                await client.post(url, json=payload)
+        except httpx.HTTPError:
+            # Toggling Master LLM OFF must always succeed even if Ollama is stopped.
+            return
+
+    async def is_model_loaded(self) -> bool:
+        """Probe Ollama /api/ps to check whether self.model is currently loaded."""
+        url = f"{self.base_url}/api/ps"
+        try:
+            async with self._client(timeout=_PS_PROBE_TIMEOUT_SEC) as client:
+                resp = await client.get(url)
+            if resp.status_code >= 400:
+                return False
+            data = resp.json()
+        except (httpx.HTTPError, ValueError):
+            return False
+
+        models = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(models, list):
+            return False
+        accepted = {self.model, f"{self.model}:latest"}
+        return any(
+            isinstance(entry, dict) and entry.get("name") in accepted
+            for entry in models
+        )
+
+
+class OpenAICompatibleProvider(BaseLLMProvider):
+    """Mode B provider targeting any OpenAI-compatible /chat/completions endpoint."""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        provider_label: str = "",
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.provider_label = provider_label
+        self._transport = transport
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        temperature: float,
+        num_ctx: int | None = None,
+    ) -> LLMResponse:
+        del num_ctx  # OpenAI-compatible chat completions do not use Ollama's num_ctx option.
+        trust_env = not _is_local_host(self.base_url)
+        timeout = httpx.Timeout(_CHAT_TIMEOUT_SEC, connect=_CONNECT_TIMEOUT_SEC)
+        url = f"{self.base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "temperature": temperature,
+        }
+
+        try:
+            async with httpx.AsyncClient(
+                trust_env=trust_env,
+                timeout=timeout,
+                transport=self._transport,
+            ) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+        except httpx.RequestError as exc:
+            detail = _truncate_detail(str(exc), secret_to_redact=self.api_key)
+            raise LLMUnavailableError(
+                f"External LLM API is unreachable at {self.base_url}: {detail}"
+            ) from None
+
+        if resp.status_code >= 400:
+            detail = _truncate_detail(resp.text, secret_to_redact=self.api_key)
+            mapped_status = 502 if resp.status_code >= 500 else resp.status_code
+            raise LLMError(
+                f"External LLM API returned HTTP {resp.status_code}: {detail}",
+                status_code=mapped_status,
+                error_code="LLM_API_ERROR",
+            )
+
+        data = resp.json()
+        choices = data.get("choices") if isinstance(data, dict) else None
+        message: dict[str, Any] = {}
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            raw_msg = choices[0].get("message")
+            if isinstance(raw_msg, dict):
+                message = raw_msg
+
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            content = str(content)
+        tool_calls = _normalize_tool_calls(message.get("tool_calls", []))
+        model_name = data.get("model") if isinstance(data, dict) else self.model
+        return LLMResponse(
+            content=content,
+            tool_calls=tool_calls,
+            model=model_name or self.model,
+        )
+
+
+class LLMManager:
+    """Orchestrates provider switching, lifecycle state, context assembly, and tool loops."""
+
+    def __init__(
+        self,
+        db: Database,
+        secrets_store: SecretsStore,
+        tool_registry: ToolRegistry,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        ollama_transport: httpx.AsyncBaseTransport | None = None,
+        external_transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.db = db
+        self.secrets_store = secrets_store
+        self.tool_registry = tool_registry
+        self._clock = clock
+        self._ollama_transport = ollama_transport
+        self._external_transport = external_transport
+        self._ollama_active: bool = False
+        self._last_activity_mono: float | None = None
+        self._last_activity_iso: str | None = None
+
+    def _build_ollama_provider(self, settings: dict[str, Any]) -> OllamaProvider:
+        return OllamaProvider(
+            base_url=settings["ollama_base_url"],
+            model=settings["ollama_model"],
+            keep_alive=settings["ollama_keep_alive"],
+            transport=self._ollama_transport,
+        )
+
+    def _build_external_provider(self, settings: dict[str, Any]) -> OpenAICompatibleProvider:
+        base_url = settings["external_base_url"].strip()
+        model_name = settings["external_model_name"].strip()
+        api_key = self.secrets_store.get_secret(_EXTERNAL_API_KEY_SECRET) or ""
+        if not base_url or not model_name or not api_key:
+            raise LLMConfigError(
+                "External LLM configuration requires base_url, model_name, and an API key"
+            )
+        return OpenAICompatibleProvider(
+            base_url=base_url,
+            api_key=api_key,
+            model=model_name,
+            provider_label=settings["external_provider_label"],
+            transport=self._external_transport,
+        )
+
+    def _mark_ollama_active(self) -> None:
+        self._ollama_active = True
+        self._last_activity_mono = self._clock()
+        self._last_activity_iso = _utc_now_iso()
+
+    def _compute_state(self, settings: dict[str, Any]) -> LLMState:
+        if not settings["llm_enabled"]:
+            return LLMState.OFF
+        if settings["provider_mode"] == "external":
+            return LLMState.API_READY
+        if self._ollama_active and self._last_activity_mono is not None:
+            keep_alive_sec = parse_keep_alive_seconds(settings["ollama_keep_alive"])
+            if keep_alive_sec > 0 and (self._clock() - self._last_activity_mono) < keep_alive_sec:
+                return LLMState.ACTIVE
+            self._ollama_active = False
+        return LLMState.IDLE
+
+    async def get_status(self, probe_ollama: bool = False) -> dict[str, Any]:
+        """Return display-safe status and settings (never exposing raw API keys)."""
+        settings = self.db.get_llm_settings()
+        if probe_ollama and settings["llm_enabled"] and settings["provider_mode"] == "ollama":
+            loaded = await self._build_ollama_provider(settings).is_model_loaded()
+            if loaded:
+                if not self._ollama_active:
+                    self._mark_ollama_active()
+            else:
+                self._ollama_active = False
+
+        state = self._compute_state(settings)
+        has_api_key = self.secrets_store.has_secret(_EXTERNAL_API_KEY_SECRET)
+        masked_api_key = self.secrets_store.get_masked_secret(_EXTERNAL_API_KEY_SECRET)
+        is_external = settings["provider_mode"] == "external"
+
+        return {
+            "state": state.value,
+            "provider_mode": settings["provider_mode"],
+            "llm_enabled": settings["llm_enabled"],
+            "auto_wake_for_agents": settings["auto_wake_for_agents"],
+            "model": settings["external_model_name"] if is_external else settings["ollama_model"],
+            "provider_label": settings["external_provider_label"] if is_external else "Ollama",
+            "ollama_base_url": settings["ollama_base_url"],
+            "ollama_model": settings["ollama_model"],
+            "ollama_keep_alive": settings["ollama_keep_alive"],
+            "ollama_num_ctx": settings["ollama_num_ctx"],
+            "ollama_temperature": settings["ollama_temperature"],
+            "external_provider_label": settings["external_provider_label"],
+            "external_base_url": settings["external_base_url"],
+            "external_model_name": settings["external_model_name"],
+            "has_api_key": has_api_key,
+            "masked_api_key": masked_api_key,
+            "allowed_roots": settings["allowed_roots"],
+            "last_activity_at": self._last_activity_iso,
+        }
+
+    async def set_enabled(self, enabled: bool) -> dict[str, Any]:
+        """Enable or disable the master LLM toggle, unloading Ollama when turned OFF."""
+        settings = self.db.update_llm_settings({"llm_enabled": bool(enabled)})
+        if not enabled:
+            self._ollama_active = False
+            self._last_activity_mono = None
+            if settings["provider_mode"] == "ollama":
+                await self._build_ollama_provider(settings).unload()
+        return await self.get_status()
+
+    async def wake(self) -> dict[str, Any]:
+        """Explicitly load the local Ollama model and transition IDLE -> ACTIVE."""
+        settings = self.db.get_llm_settings()
+        if not settings["llm_enabled"]:
+            raise LLMDisabledError("LLM is disabled (OFF)")
+        if settings["provider_mode"] == "external":
+            return await self.get_status()
+        await self._build_ollama_provider(settings).wake()
+        self._mark_ollama_active()
+        return await self.get_status()
+
+    def build_context_messages(self, user_message: str) -> list[dict[str, Any]]:
+        """Assemble context strictly as: system -> pinned (<=5) -> rolling unpinned -> user."""
+        messages: list[dict[str, Any]] = [{"role": "system", "content": TETHER_SYSTEM_PROMPT}]
+        pinned = self.db.list_pinned_messages()
+        pinned_ids = {msg["id"] for msg in pinned}
+        for msg in pinned:
+            messages.append({"role": msg["role"], "content": msg["content"]})
+
+        rolling = self.db.get_rolling_unpinned_messages(limit=ROLLING_CHAT_BUFFER_SIZE)
+        for msg in rolling:
+            if msg["id"] in pinned_ids:
+                continue
+            messages.append({"role": msg["role"], "content": msg["content"]})
+
+        messages.append({"role": "user", "content": user_message})
+        return messages
+
+    async def chat(self, user_message: str, *, caller: str = "ui") -> dict[str, Any]:
+        """Execute a gated chat turn with a bounded Layer-1 tool-calling loop."""
+        if not isinstance(user_message, str) or not user_message.strip():
+            raise ValueError("user_message must be a non-empty string")
+        clean_user_message = user_message.strip()
+
+        settings = self.db.get_llm_settings()
+        state = self._compute_state(settings)
+
+        if state == LLMState.OFF:
+            raise LLMDisabledError("LLM is disabled (OFF)")
+        if (
+            settings["provider_mode"] == "ollama"
+            and state == LLMState.IDLE
+            and caller == "agent"
+            and not settings["auto_wake_for_agents"]
+        ):
+            raise LLMSleepingError("LLM is sleeping (IDLE) and Auto-Wake for Agents is OFF")
+
+        if settings["provider_mode"] == "external":
+            provider: BaseLLMProvider = self._build_external_provider(settings)
+            num_ctx: int | None = None
+        else:
+            provider = self._build_ollama_provider(settings)
+            num_ctx = settings["ollama_num_ctx"]
+
+        # Build context before persisting so the current user message appears exactly once.
+        messages = self.build_context_messages(clean_user_message)
+        tools = self.tool_registry.get_openai_tool_schemas()
+        temperature = float(settings["ollama_temperature"])
+        traces: list[dict[str, Any]] = []
+        assistant_text = ""
+
+        for _ in range(MAX_TOOL_ITERATIONS):
+            response = await provider.chat(
+                messages,
+                tools,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            if settings["provider_mode"] == "ollama":
+                self._mark_ollama_active()
+
+            if not response.tool_calls:
+                assistant_text = response.content.strip()
+                break
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": response.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc["id"],
+                            "type": "function",
+                            "function": {
+                                "name": tc["name"],
+                                "arguments": json.dumps(tc["arguments"]),
+                            },
+                        }
+                        for tc in response.tool_calls
+                    ],
+                }
+            )
+            for tc in response.tool_calls:
+                tool_res = await self.tool_registry.execute(tc["name"], tc["arguments"])
+                traces.append(
+                    {
+                        "id": tc["id"],
+                        "name": tc["name"],
+                        "arguments": tc["arguments"],
+                        "ok": tool_res["ok"],
+                        "result": tool_res.get("result"),
+                        "error": tool_res.get("error"),
+                    }
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "name": tc["name"],
+                        "content": json.dumps(tool_res),
+                    }
+                )
+
+        if not assistant_text:
+            if traces:
+                summary_parts = [
+                    f"{trace['name']} ({'ok' if trace['ok'] else 'error'})"
+                    for trace in traces
+                ]
+                assistant_text = "Executed tools: " + ", ".join(summary_parts) + "."
+            else:
+                assistant_text = ""
+
+        user_msg = self.db.add_chat_message("user", clean_user_message)
+        assistant_msg = self.db.add_chat_message(
+            "assistant",
+            assistant_text,
+            tool_calls=traces or None,
+        )
+        return {
+            "user_message": user_msg,
+            "assistant_message": assistant_msg,
+            "tool_traces": traces,
+            "llm_status": await self.get_status(),
+        }
