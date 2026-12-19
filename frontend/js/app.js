@@ -1,3 +1,4 @@
+import { createApprovalsController } from "/js/approvals.js";
 import { createChatController } from "/js/chat.js";
 import { LogViewer } from "/js/logs.js";
 
@@ -30,6 +31,7 @@ const state = {
 const el = {};
 let logViewer = null;
 let chatController = null;
+let approvalsController = null;
 
 function cacheElements() {
   el.telemetryCpu = document.getElementById("telemetry-cpu");
@@ -251,6 +253,9 @@ function connectStatusWs() {
         setRuntime(Number(key), runtime);
       }
       refreshAllRuntimeUI();
+      if (payload.pending_approvals !== undefined && approvalsController) {
+        approvalsController.setPendingCount(payload.pending_approvals);
+      }
     } else if (payload.type === "status" && payload.action_id !== undefined) {
       const actionId = Number(payload.action_id);
       setRuntime(actionId, payload);
@@ -258,6 +263,12 @@ function connectStatusWs() {
       refreshSectionCounts();
       renderLogTabs();
       refreshLogHeader();
+    } else if (payload.type === "approval_created") {
+      if (approvalsController) approvalsController.handleEvent(payload);
+      const summary = payload.approval?.summary || `#${payload.approval?.id ?? ""}`;
+      showToast(`New approval required: ${summary}`, "info");
+    } else if (payload.type === "approval_updated") {
+      if (approvalsController) approvalsController.handleEvent(payload);
     }
   };
 
@@ -837,6 +848,31 @@ function openActionModal(sectionId, action = null) {
   el.actionName.focus();
 }
 
+function openActionModalWithPreset(preset = {}) {
+  if (state.sections.length === 0) {
+    showToast("Create a section first before saving a Quick Action.", "error");
+    return;
+  }
+  const targetSectionId = preset.section_id ?? state.sections[0].id;
+  el.actionForm.reset();
+  populateActionSectionSelect(targetSectionId);
+  el.btnActionBrowseCwd.classList.toggle("hidden", !hasNativeFolderPicker());
+
+  el.actionModalTitle.textContent = "New Action";
+  el.actionId.value = "";
+  el.actionCategory.value = preset.category || "custom";
+  el.actionName.value = preset.name || "";
+  el.actionStartCmd.value = preset.start_cmd || "";
+  el.actionStopCmd.value = preset.stop_cmd || "";
+  el.actionCwd.value = preset.cwd || "";
+  el.actionEnvVars.value = formatEnvVarsText(preset.env_vars);
+  el.actionStatusCmd.value = preset.status_cmd || "";
+  el.actionOneShot.checked = Boolean(preset.is_one_shot);
+
+  openModal(el.actionModal);
+  el.actionName.focus();
+}
+
 function openImportModal() {
   el.importBrowserHint.classList.toggle("hidden", hasNativeFolderPicker());
   el.btnImportBrowse.disabled = !hasNativeFolderPicker();
@@ -1224,6 +1260,15 @@ async function init() {
   bindEvents();
   connectStatusWs();
 
+  approvalsController = createApprovalsController({
+    apiRequest,
+    showToast,
+    openModal,
+    closeModal,
+    openActionModalWithPreset,
+  });
+  await approvalsController.init();
+
   chatController = createChatController({
     apiRequest,
     showToast,
@@ -1232,6 +1277,8 @@ async function init() {
     openConfirmModal,
     hasNativeFolderPicker,
     onActionsChanged: () => loadSections(),
+    openActionModalWithPreset,
+    openApprovalsModal: () => approvalsController.openApprovalsModal(),
   });
   await chatController.init();
 

@@ -27,6 +27,10 @@
     <div class="topbar-actions">
       <button type="button" class="btn btn-secondary" id="btn-new-section">+ New Section</button>
       <button type="button" class="btn btn-primary" id="btn-import-repo">Import Repo</button>
+      <button type="button" class="btn btn-secondary btn-approvals" id="btn-approvals" aria-haspopup="dialog" aria-controls="approvals-modal">
+        <span>Approvals</span>
+        <span class="approvals-badge" id="approvals-badge">0</span>
+      </button>
       <div class="llm-controls" role="group" aria-label="LLM controls">
         <span class="llm-state-pill llm-state-OFF" id="llm-state-pill" title="LLM status">
           <span class="status-dot llm-dot-OFF" id="llm-state-dot" aria-hidden="true"></span>
@@ -371,6 +375,29 @@
           <button type="submit" class="btn btn-primary" id="btn-llm-settings-save">Save Settings</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="approvals-modal" role="dialog" aria-modal="true" aria-labelledby="approvals-modal-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="approvals-modal-head">
+          <h2 id="approvals-modal-title">Pending Approvals</h2>
+          <div class="approvals-filter-tabs" role="tablist" aria-label="Approval filter">
+            <button type="button" role="tab" class="approvals-tab is-active" id="approvals-filter-pending" aria-selected="true">Pending</button>
+            <button type="button" role="tab" class="approvals-tab" id="approvals-filter-all" aria-selected="false">All</button>
+          </div>
+        </div>
+        <div class="approvals-header-actions">
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-approvals-refresh">Refresh</button>
+          <button type="button" class="btn-icon" data-close-modal="approvals-modal" aria-label="Close modal">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body approvals-modal-body">
+        <div class="approvals-list" id="approvals-list">
+          <div class="empty-state">No pending approvals right now.</div>
+        </div>
+      </div>
     </div>
   </div>
 

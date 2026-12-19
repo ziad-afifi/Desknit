@@ -56,6 +56,69 @@ function hasActionMutatingTool(toolCalls) {
   return toolCalls.some((tc) => tc && ACTION_MUTATING_TOOLS.has(tc.name));
 }
 
+function deriveShortName(command) {
+  const cleaned = String(command || "").trim().replace(/\s+/g, " ");
+  if (!cleaned) return "Promoted Command";
+  if (cleaned.length <= 40) return cleaned;
+  return `${cleaned.slice(0, 39)}…`;
+}
+
+function getPendingApprovalIds(toolCalls) {
+  if (!Array.isArray(toolCalls)) return [];
+  const ids = [];
+  for (const tc of toolCalls) {
+    if (tc?.result && typeof tc.result === "object" && tc.result.status === "pending_approval") {
+      const id = tc.result.approval_id ?? tc.result.approval?.id;
+      if (id !== undefined && id !== null && !ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function getPromotablePreset(toolCalls, defaultCwd) {
+  if (!Array.isArray(toolCalls)) return null;
+  for (const tc of toolCalls) {
+    if (!tc) continue;
+    const args = tc.arguments || {};
+    if (
+      tc.name === "docker_start" &&
+      args.name &&
+      tc.ok !== false &&
+      !tc.error &&
+      tc.result?.ok !== false
+    ) {
+      const containerName = String(args.name).trim();
+      if (containerName) {
+        return {
+          name: `Docker: ${containerName}`,
+          category: "container",
+          start_cmd: `docker start ${containerName}`,
+          stop_cmd: `docker stop ${containerName}`,
+          cwd: defaultCwd || "",
+          is_one_shot: false,
+        };
+      }
+    }
+    if (tc.name === "propose_shell_command" && args.command && args.cwd) {
+      const command = String(args.command).trim();
+      const cwd = String(args.cwd).trim();
+      if (command && cwd) {
+        return {
+          name: deriveShortName(command),
+          category: "custom",
+          start_cmd: command,
+          stop_cmd: "",
+          cwd,
+          is_one_shot: true,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 export function createChatController({
   apiRequest,
   showToast,
@@ -64,6 +127,8 @@ export function createChatController({
   openConfirmModal,
   hasNativeFolderPicker,
   onActionsChanged,
+  openActionModalWithPreset,
+  openApprovalsModal,
 }) {
   const state = {
     llmStatus: null,
@@ -313,6 +378,44 @@ export function createChatController({
 
     if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
       card.appendChild(buildToolCallsDetails(msg.tool_calls));
+
+      if (!isUser) {
+        const defaultCwd =
+          Array.isArray(state.llmStatus?.allowed_roots) && state.llmStatus.allowed_roots.length > 0
+            ? String(state.llmStatus.allowed_roots[0])
+            : "";
+        const pendingIds = getPendingApprovalIds(msg.tool_calls);
+        const preset = getPromotablePreset(msg.tool_calls, defaultCwd);
+
+        if (
+          (pendingIds.length > 0 && typeof openApprovalsModal === "function") ||
+          (preset && typeof openActionModalWithPreset === "function")
+        ) {
+          const footerActions = document.createElement("div");
+          footerActions.className = "chat-msg-actions";
+
+          for (const approvalId of pendingIds) {
+            if (typeof openApprovalsModal !== "function") break;
+            const reviewBtn = document.createElement("button");
+            reviewBtn.type = "button";
+            reviewBtn.className = "btn btn-sm btn-secondary chat-approval-btn";
+            reviewBtn.textContent = `Pending approval #${approvalId} — Review in Approvals`;
+            reviewBtn.addEventListener("click", () => openApprovalsModal());
+            footerActions.appendChild(reviewBtn);
+          }
+
+          if (preset && typeof openActionModalWithPreset === "function") {
+            const promoteBtn = document.createElement("button");
+            promoteBtn.type = "button";
+            promoteBtn.className = "btn btn-sm btn-secondary";
+            promoteBtn.textContent = "+ Save to Quick Actions";
+            promoteBtn.addEventListener("click", () => openActionModalWithPreset(preset));
+            footerActions.appendChild(promoteBtn);
+          }
+
+          card.appendChild(footerActions);
+        }
+      }
     }
 
     return card;
