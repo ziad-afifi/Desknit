@@ -1,0 +1,715 @@
+/**
+ * Top-bar LLM controls, collapsible Tether Worker chat drawer, and LLM settings modal.
+ * Strictly builds dynamic DOM via createElement/textContent with zero external dependencies.
+ */
+
+const LLM_STATUS_POLL_MS = 10000;
+const DEFAULT_MAX_PINNED = 5;
+const ACTION_MUTATING_TOOLS = new Set(["run_action", "stop_action"]);
+
+function formatTimestamp(isoString) {
+  if (!isoString) return "";
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return "";
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+function formatJsonValue(value) {
+  if (value === undefined) return "";
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function stateCssSlug(stateValue) {
+  if (stateValue === "API: READY") return "API-READY";
+  if (stateValue === "ACTIVE" || stateValue === "IDLE" || stateValue === "OFF") {
+    return stateValue;
+  }
+  return "OFF";
+}
+
+function isExternalConfigIncomplete(status) {
+  if (!status || status.provider_mode !== "external") return false;
+  return (
+    !String(status.external_base_url || "").trim() ||
+    !String(status.external_model_name || "").trim() ||
+    !status.has_api_key
+  );
+}
+
+function parseRootsTextarea(text) {
+  return String(text ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function hasActionMutatingTool(toolCalls) {
+  if (!Array.isArray(toolCalls)) return false;
+  return toolCalls.some((tc) => tc && ACTION_MUTATING_TOOLS.has(tc.name));
+}
+
+export function createChatController({
+  apiRequest,
+  showToast,
+  openModal,
+  closeModal,
+  openConfirmModal,
+  hasNativeFolderPicker,
+  onActionsChanged,
+}) {
+  const state = {
+    llmStatus: null,
+    messages: [],
+    pinnedCount: 0,
+    maxPinned: DEFAULT_MAX_PINNED,
+    pinnedOnly: false,
+    drawerOpen: false,
+    sending: false,
+    waking: false,
+    messagesLoaded: false,
+    clearKeyPending: false,
+    pollTimer: null,
+  };
+
+  const el = {
+    statePill: document.getElementById("llm-state-pill"),
+    stateDot: document.getElementById("llm-state-dot"),
+    stateText: document.getElementById("llm-state-text"),
+    btnToggle: document.getElementById("btn-llm-toggle"),
+    btnWake: document.getElementById("btn-llm-wake"),
+    autoWakeWrap: document.getElementById("llm-autowake-wrap"),
+    autoWakeToggle: document.getElementById("llm-autowake-toggle"),
+    btnSettings: document.getElementById("btn-llm-settings"),
+    btnToggleChat: document.getElementById("btn-toggle-chat"),
+
+    drawer: document.getElementById("chat-drawer"),
+    btnCloseChat: document.getElementById("btn-close-chat"),
+    modelSubtitle: document.getElementById("chat-model-subtitle"),
+    pinnedCounter: document.getElementById("chat-pinned-counter"),
+    pinnedOnly: document.getElementById("chat-pinned-only"),
+    btnClear: document.getElementById("btn-chat-clear"),
+    statusBanner: document.getElementById("chat-status-banner"),
+    statusBannerText: document.getElementById("chat-status-banner-text"),
+    btnBannerSettings: document.getElementById("btn-banner-open-settings"),
+    messagesList: document.getElementById("chat-messages"),
+    thinking: document.getElementById("chat-thinking"),
+    form: document.getElementById("chat-form"),
+    input: document.getElementById("chat-input"),
+    btnSend: document.getElementById("btn-chat-send"),
+
+    settingsModal: document.getElementById("llm-settings-modal"),
+    settingsForm: document.getElementById("llm-settings-form"),
+    providerMode: document.getElementById("settings-provider-mode"),
+    ollamaFields: document.getElementById("settings-ollama-fields"),
+    externalFields: document.getElementById("settings-external-fields"),
+    ollamaUrl: document.getElementById("settings-ollama-url"),
+    ollamaModel: document.getElementById("settings-ollama-model"),
+    ollamaKeepAlive: document.getElementById("settings-ollama-keepalive"),
+    ollamaNumCtx: document.getElementById("settings-ollama-numctx"),
+    ollamaTemp: document.getElementById("settings-ollama-temp"),
+    settingsAutoWake: document.getElementById("settings-autowake"),
+    extLabel: document.getElementById("settings-ext-label"),
+    extUrl: document.getElementById("settings-ext-url"),
+    extModel: document.getElementById("settings-ext-model"),
+    extKey: document.getElementById("settings-ext-key"),
+    extKeyStatus: document.getElementById("settings-ext-key-status"),
+    btnClearApiKey: document.getElementById("btn-clear-api-key"),
+    allowedRoots: document.getElementById("settings-allowed-roots"),
+    btnAddRoot: document.getElementById("btn-settings-add-root"),
+    btnSaveSettings: document.getElementById("btn-llm-settings-save"),
+  };
+
+  function updatePinnedCounter() {
+    el.pinnedCounter.textContent = `Pinned: ${state.pinnedCount}/${state.maxPinned}`;
+    el.pinnedCounter.classList.toggle("is-full", state.pinnedCount >= state.maxPinned);
+  }
+
+  function renderStatus() {
+    const status = state.llmStatus;
+    const stateValue = status?.state || "OFF";
+    const slug = stateCssSlug(stateValue);
+    const isEnabled = Boolean(status?.llm_enabled);
+    const isOllama = status?.provider_mode !== "external";
+    const providerLabel = status?.provider_label || (isOllama ? "Ollama" : "External API");
+    const modelName = status?.model || "unconfigured";
+
+    el.statePill.className = `llm-state-pill llm-state-${slug}`;
+    el.stateDot.className = `status-dot llm-dot-${slug}`;
+    el.stateText.textContent = stateValue;
+    el.statePill.title = `${providerLabel} — ${modelName} (${stateValue})`;
+
+    el.btnToggle.textContent = isEnabled ? "Off" : "Start";
+    el.btnToggle.title = isEnabled ? "Disable LLM" : "Enable LLM";
+
+    const showWake = isOllama && stateValue === "IDLE";
+    el.btnWake.classList.toggle("hidden", !showWake);
+    el.btnWake.disabled = !showWake || state.waking;
+    el.btnWake.textContent = state.waking ? "Waking…" : "Wake";
+
+    el.autoWakeWrap.classList.toggle("hidden", !isOllama);
+    el.autoWakeToggle.checked = Boolean(status?.auto_wake_for_agents);
+
+    el.modelSubtitle.textContent = modelName ? `${providerLabel} · ${modelName}` : providerLabel;
+
+    renderStatusBanner();
+  }
+
+  function renderStatusBanner() {
+    const status = state.llmStatus;
+    if (!status) {
+      el.statusBanner.classList.add("hidden");
+      return;
+    }
+
+    if (status.state === "OFF") {
+      el.statusBannerText.textContent =
+        "LLM is OFF — click Start in the top bar to enable chat.";
+      el.btnBannerSettings.classList.add("hidden");
+      el.statusBanner.classList.remove("hidden");
+      return;
+    }
+
+    if (isExternalConfigIncomplete(status)) {
+      el.statusBannerText.textContent =
+        "Configure External API URL, model, and API key in Settings.";
+      el.btnBannerSettings.classList.remove("hidden");
+      el.statusBanner.classList.remove("hidden");
+      return;
+    }
+
+    el.statusBanner.classList.add("hidden");
+  }
+
+  function buildToolCallsDetails(toolCalls) {
+    const details = document.createElement("details");
+    details.className = "chat-tools";
+
+    const summary = document.createElement("summary");
+    summary.textContent = `Tool calls (${toolCalls.length})`;
+    details.appendChild(summary);
+
+    const list = document.createElement("div");
+    list.className = "chat-tools-list";
+
+    for (const tc of toolCalls) {
+      const item = document.createElement("div");
+      item.className = "chat-tool-item";
+
+      const head = document.createElement("div");
+      head.className = "chat-tool-head";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "chat-tool-name";
+      nameEl.textContent = tc?.name || "unknown_tool";
+      head.appendChild(nameEl);
+
+      const badge = document.createElement("span");
+      const ok = tc?.ok !== false && !tc?.error;
+      badge.className = ok ? "chat-tool-badge chat-tool-ok" : "chat-tool-badge chat-tool-err";
+      badge.textContent = ok ? "OK" : "ERR";
+      head.appendChild(badge);
+      item.appendChild(head);
+
+      const argsLabel = document.createElement("span");
+      argsLabel.className = "chat-tool-label";
+      argsLabel.textContent = "Arguments";
+      item.appendChild(argsLabel);
+
+      const argsPre = document.createElement("pre");
+      argsPre.className = "chat-tool-pre";
+      argsPre.textContent = formatJsonValue(tc?.arguments ?? {});
+      item.appendChild(argsPre);
+
+      const outputValue = tc?.error ? tc.error : tc?.result;
+      if (outputValue !== undefined && outputValue !== null && outputValue !== "") {
+        const resLabel = document.createElement("span");
+        resLabel.className = "chat-tool-label";
+        resLabel.textContent = tc?.error ? "Error" : "Result";
+        item.appendChild(resLabel);
+
+        const resPre = document.createElement("pre");
+        resPre.className = "chat-tool-pre";
+        resPre.textContent = formatJsonValue(outputValue);
+        item.appendChild(resPre);
+      }
+
+      list.appendChild(item);
+    }
+
+    details.appendChild(list);
+    return details;
+  }
+
+  function buildMessageCard(msg) {
+    const isUser = msg.role === "user";
+    const isPinned = Boolean(msg.is_pinned);
+    const pinCapped = !isPinned && state.pinnedCount >= state.maxPinned;
+
+    const card = document.createElement("article");
+    card.className = "chat-msg";
+    card.classList.add(isUser ? "chat-msg-user" : "chat-msg-assistant");
+    if (isPinned) card.classList.add("chat-msg-pinned");
+    card.dataset.messageId = String(msg.id);
+
+    const header = document.createElement("div");
+    header.className = "chat-msg-header";
+
+    const meta = document.createElement("div");
+    meta.className = "chat-msg-meta";
+
+    const roleEl = document.createElement("span");
+    roleEl.className = "chat-msg-role";
+    roleEl.textContent = isUser ? "You" : "Tether Worker";
+    meta.appendChild(roleEl);
+
+    const tsText = formatTimestamp(msg.created_at);
+    if (tsText) {
+      const tsEl = document.createElement("span");
+      tsEl.className = "chat-msg-ts";
+      tsEl.textContent = tsText;
+      meta.appendChild(tsEl);
+    }
+
+    if (isPinned) {
+      const pinBadge = document.createElement("span");
+      pinBadge.className = "chat-pin-badge";
+      pinBadge.textContent = "Pinned";
+      meta.appendChild(pinBadge);
+    }
+
+    header.appendChild(meta);
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "chat-pin-btn";
+    if (isPinned) pinBtn.classList.add("is-pinned");
+    if (pinCapped) {
+      pinBtn.classList.add("is-capped");
+      pinBtn.setAttribute("aria-disabled", "true");
+    }
+    pinBtn.textContent = isPinned ? "Pinned" : "Pin";
+    pinBtn.title = isPinned
+      ? "Unpin message"
+      : pinCapped
+        ? `Maximum ${state.maxPinned} pinned messages reached`
+        : "Pin message to LLM context";
+    pinBtn.addEventListener("click", () => togglePin(msg));
+    header.appendChild(pinBtn);
+
+    card.appendChild(header);
+
+    const body = document.createElement("div");
+    body.className = "chat-msg-body";
+    body.textContent = msg.content || "";
+    card.appendChild(body);
+
+    if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      card.appendChild(buildToolCallsDetails(msg.tool_calls));
+    }
+
+    return card;
+  }
+
+  function renderMessages({ scrollToBottom = false } = {}) {
+    updatePinnedCounter();
+    el.messagesList.replaceChildren();
+
+    const visible = state.pinnedOnly
+      ? state.messages.filter((msg) => Boolean(msg.is_pinned))
+      : state.messages;
+
+    if (visible.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "chat-empty";
+      empty.textContent = state.pinnedOnly
+        ? "No pinned messages yet. Click Pin on any message to keep it in context."
+        : "No messages yet. Ask Tether Worker to check system health, manage actions, or inspect workspace files.";
+      el.messagesList.appendChild(empty);
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (const msg of visible) {
+      fragment.appendChild(buildMessageCard(msg));
+    }
+    el.messagesList.appendChild(fragment);
+
+    if (scrollToBottom) {
+      el.messagesList.scrollTop = el.messagesList.scrollHeight;
+    }
+  }
+
+  async function refreshStatus({ silent = true } = {}) {
+    try {
+      const status = await apiRequest("/api/llm/status");
+      state.llmStatus = status;
+      renderStatus();
+    } catch (err) {
+      if (!silent) {
+        showToast(`Failed to refresh LLM status: ${err.message}`, "error");
+      }
+    }
+  }
+
+  async function loadMessages({ scrollToBottom = true } = {}) {
+    try {
+      const data = await apiRequest("/api/chat/messages");
+      state.messages = Array.isArray(data?.messages) ? data.messages : [];
+      state.pinnedCount = Number(data?.pinned_count ?? 0);
+      state.maxPinned = Number(data?.max_pinned ?? DEFAULT_MAX_PINNED);
+      state.messagesLoaded = true;
+      renderMessages({ scrollToBottom });
+    } catch (err) {
+      showToast(`Failed to load chat history: ${err.message}`, "error");
+    }
+  }
+
+  async function togglePin(msg) {
+    const isPinned = Boolean(msg.is_pinned);
+    if (!isPinned && state.pinnedCount >= state.maxPinned) {
+      showToast(
+        `Maximum ${state.maxPinned} pinned messages reached — unpin one first`,
+        "error"
+      );
+      return;
+    }
+
+    try {
+      const method = isPinned ? "DELETE" : "POST";
+      const result = await apiRequest(`/api/chat/messages/${msg.id}/pin`, { method });
+      const updated = result?.message;
+      if (updated) {
+        const idx = state.messages.findIndex((item) => item.id === msg.id);
+        if (idx >= 0) {
+          state.messages[idx] = updated;
+        }
+      }
+      state.pinnedCount = Number(result?.pinned_count ?? state.pinnedCount);
+      state.maxPinned = Number(result?.max_pinned ?? state.maxPinned);
+      renderMessages();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function handleToggleEnabled() {
+    const nextEnabled = !Boolean(state.llmStatus?.llm_enabled);
+    el.btnToggle.disabled = true;
+    try {
+      const status = await apiRequest("/api/llm/toggle", {
+        method: "POST",
+        body: { enabled: nextEnabled },
+      });
+      state.llmStatus = status;
+      renderStatus();
+      showToast(nextEnabled ? "LLM enabled" : "LLM turned OFF", "success");
+    } catch (err) {
+      showToast(`Failed to toggle LLM: ${err.message}`, "error");
+    } finally {
+      el.btnToggle.disabled = false;
+    }
+  }
+
+  async function handleWake() {
+    if (state.waking) return;
+    state.waking = true;
+    renderStatus();
+    try {
+      const status = await apiRequest("/api/llm/wake", { method: "POST" });
+      state.llmStatus = status;
+      showToast("Model is ACTIVE and ready", "success");
+    } catch (err) {
+      showToast(`Wake failed: ${err.message}`, "error");
+      await refreshStatus({ silent: true });
+    } finally {
+      state.waking = false;
+      renderStatus();
+    }
+  }
+
+  async function handleAutoWakeChange() {
+    const nextValue = el.autoWakeToggle.checked;
+    el.autoWakeToggle.disabled = true;
+    try {
+      const status = await apiRequest("/api/llm/settings", {
+        method: "PATCH",
+        body: { auto_wake_for_agents: nextValue },
+      });
+      state.llmStatus = status;
+      renderStatus();
+      showToast(
+        nextValue ? "Auto-Wake for Agents enabled" : "Auto-Wake for Agents disabled",
+        "success"
+      );
+    } catch (err) {
+      el.autoWakeToggle.checked = !nextValue;
+      showToast(`Failed to update Auto-Wake: ${err.message}`, "error");
+    } finally {
+      el.autoWakeToggle.disabled = false;
+    }
+  }
+
+  async function handleSendMessage(event) {
+    event.preventDefault();
+    if (state.sending) return;
+
+    const text = el.input.value.trim();
+    if (!text) return;
+
+    state.sending = true;
+    el.input.disabled = true;
+    el.btnSend.disabled = true;
+    el.thinking.classList.remove("hidden");
+
+    try {
+      const result = await apiRequest("/api/chat/send", {
+        method: "POST",
+        body: { message: text },
+      });
+      el.input.value = "";
+
+      if (result?.user_message) state.messages.push(result.user_message);
+      if (result?.assistant_message) state.messages.push(result.assistant_message);
+      if (result?.pinned_count !== undefined) {
+        state.pinnedCount = Number(result.pinned_count);
+      }
+      if (result?.max_pinned !== undefined) {
+        state.maxPinned = Number(result.max_pinned);
+      }
+      if (result?.llm_status) {
+        state.llmStatus = result.llm_status;
+      }
+
+      renderStatus();
+      renderMessages({ scrollToBottom: true });
+
+      const traces = result?.tool_traces || result?.assistant_message?.tool_calls;
+      if (hasActionMutatingTool(traces) && typeof onActionsChanged === "function") {
+        await onActionsChanged();
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+      await refreshStatus({ silent: true });
+    } finally {
+      state.sending = false;
+      el.input.disabled = false;
+      el.btnSend.disabled = false;
+      el.thinking.classList.add("hidden");
+      if (state.drawerOpen) el.input.focus();
+    }
+  }
+
+  function setDrawerOpen(open) {
+    state.drawerOpen = Boolean(open);
+    el.drawer.classList.toggle("hidden", !state.drawerOpen);
+    el.drawer.setAttribute("aria-hidden", String(!state.drawerOpen));
+    el.btnToggleChat.setAttribute("aria-expanded", String(state.drawerOpen));
+
+    if (state.drawerOpen) {
+      if (!state.messagesLoaded) {
+        loadMessages({ scrollToBottom: true });
+      }
+      el.input.focus();
+    }
+  }
+
+  function toggleDrawer() {
+    setDrawerOpen(!state.drawerOpen);
+  }
+
+  function syncSettingsModePanels() {
+    const isExternal = el.providerMode.value === "external";
+    el.ollamaFields.classList.toggle("hidden", isExternal);
+    el.externalFields.classList.toggle("hidden", !isExternal);
+  }
+
+  function updateApiKeyHint() {
+    if (state.clearKeyPending) {
+      el.extKeyStatus.textContent = "API key will be cleared when you click Save.";
+      return;
+    }
+    const status = state.llmStatus;
+    if (status?.has_api_key) {
+      const masked = status.masked_api_key || "saved";
+      el.extKeyStatus.textContent = `Saved: ${masked} (leave blank to keep)`;
+    } else {
+      el.extKeyStatus.textContent = "No API key saved";
+    }
+  }
+
+  async function openSettingsModal() {
+    if (!state.llmStatus) {
+      await refreshStatus({ silent: true });
+    }
+    const status = state.llmStatus || {};
+    state.clearKeyPending = false;
+
+    el.providerMode.value = status.provider_mode === "external" ? "external" : "ollama";
+    el.ollamaUrl.value = status.ollama_base_url || "";
+    el.ollamaModel.value = status.ollama_model || "";
+    el.ollamaKeepAlive.value = status.ollama_keep_alive || "3m";
+    el.ollamaNumCtx.value = status.ollama_num_ctx ?? 3072;
+    el.ollamaTemp.value = status.ollama_temperature ?? 0.15;
+    el.settingsAutoWake.checked = Boolean(status.auto_wake_for_agents);
+
+    el.extLabel.value = status.external_provider_label || "";
+    el.extUrl.value = status.external_base_url || "";
+    el.extModel.value = status.external_model_name || "";
+    // Never pre-populate raw secrets into the DOM.
+    el.extKey.value = "";
+    updateApiKeyHint();
+
+    const roots = Array.isArray(status.allowed_roots) ? status.allowed_roots : [];
+    el.allowedRoots.value = roots.join("\n");
+    el.btnAddRoot.classList.toggle("hidden", !hasNativeFolderPicker());
+
+    syncSettingsModePanels();
+    openModal(el.settingsModal);
+  }
+
+  async function handleSaveSettings(event) {
+    event.preventDefault();
+    const numCtx = Number.parseInt(el.ollamaNumCtx.value, 10);
+    const temp = Number.parseFloat(el.ollamaTemp.value);
+
+    const payload = {
+      provider_mode: el.providerMode.value,
+      ollama_base_url: el.ollamaUrl.value.trim(),
+      ollama_model: el.ollamaModel.value.trim(),
+      ollama_keep_alive: el.ollamaKeepAlive.value.trim(),
+      ollama_num_ctx: Number.isFinite(numCtx) ? numCtx : 3072,
+      ollama_temperature: Number.isFinite(temp) ? temp : 0.15,
+      auto_wake_for_agents: el.settingsAutoWake.checked,
+      external_provider_label: el.extLabel.value.trim(),
+      external_base_url: el.extUrl.value.trim(),
+      external_model_name: el.extModel.value.trim(),
+      allowed_roots: parseRootsTextarea(el.allowedRoots.value),
+    };
+
+    const newKey = el.extKey.value.trim();
+    if (state.clearKeyPending) {
+      payload.clear_api_key = true;
+    } else if (newKey) {
+      payload.external_api_key = newKey;
+    }
+
+    el.btnSaveSettings.disabled = true;
+    try {
+      const updated = await apiRequest("/api/llm/settings", {
+        method: "PATCH",
+        body: payload,
+      });
+      state.llmStatus = updated;
+      state.clearKeyPending = false;
+      el.extKey.value = "";
+      renderStatus();
+      closeModal(el.settingsModal);
+      showToast("LLM settings saved", "success");
+    } catch (err) {
+      showToast(`Failed to save settings: ${err.message}`, "error");
+    } finally {
+      el.btnSaveSettings.disabled = false;
+    }
+  }
+
+  function handleClearChat() {
+    openConfirmModal(
+      "Clear unpinned chat messages? Pinned messages stay safe.",
+      async () => {
+        const result = await apiRequest("/api/chat/messages?include_pinned=false", {
+          method: "DELETE",
+        });
+        state.messages = state.messages.filter((msg) => Boolean(msg.is_pinned));
+        state.pinnedCount = Number(result?.pinned_count ?? state.messages.length);
+        state.maxPinned = Number(result?.max_pinned ?? state.maxPinned);
+        renderMessages();
+        showToast("Cleared unpinned chat messages", "success");
+      }
+    );
+  }
+
+  function bindEvents() {
+    el.btnToggle.addEventListener("click", handleToggleEnabled);
+    el.btnWake.addEventListener("click", handleWake);
+    el.autoWakeToggle.addEventListener("change", handleAutoWakeChange);
+    el.btnSettings.addEventListener("click", openSettingsModal);
+    el.btnToggleChat.addEventListener("click", toggleDrawer);
+    el.btnCloseChat.addEventListener("click", () => setDrawerOpen(false));
+    el.btnBannerSettings.addEventListener("click", openSettingsModal);
+
+    el.pinnedOnly.addEventListener("change", () => {
+      state.pinnedOnly = el.pinnedOnly.checked;
+      renderMessages();
+    });
+    el.btnClear.addEventListener("click", handleClearChat);
+
+    el.form.addEventListener("submit", handleSendMessage);
+    el.input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        el.form.requestSubmit();
+      }
+    });
+
+    el.providerMode.addEventListener("change", syncSettingsModePanels);
+    el.btnClearApiKey.addEventListener("click", () => {
+      state.clearKeyPending = true;
+      el.extKey.value = "";
+      updateApiKeyHint();
+    });
+    el.extKey.addEventListener("input", () => {
+      if (el.extKey.value.trim()) {
+        state.clearKeyPending = false;
+        updateApiKeyHint();
+      }
+    });
+    el.btnAddRoot.addEventListener("click", async () => {
+      if (!hasNativeFolderPicker()) return;
+      try {
+        const folder = await window.pywebview.api.pick_folder();
+        if (!folder) return;
+        const roots = parseRootsTextarea(el.allowedRoots.value);
+        if (!roots.includes(folder)) {
+          roots.push(folder);
+          el.allowedRoots.value = roots.join("\n");
+        }
+      } catch (err) {
+        showToast(`Folder picker failed: ${err.message}`, "error");
+      }
+    });
+    el.settingsForm.addEventListener("submit", handleSaveSettings);
+  }
+
+  async function init() {
+    bindEvents();
+    await refreshStatus({ silent: true });
+    // Poll quietly without probe=true so Ollama is never spammed in the background.
+    state.pollTimer = window.setInterval(() => refreshStatus({ silent: true }), LLM_STATUS_POLL_MS);
+  }
+
+  function destroy() {
+    if (state.pollTimer !== null) {
+      window.clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  return {
+    init,
+    refreshStatus,
+    loadMessages,
+    openDrawer: () => setDrawerOpen(true),
+    closeDrawer: () => setDrawerOpen(false),
+    toggleDrawer,
+    openSettingsModal,
+    destroy,
+  };
+}

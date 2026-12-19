@@ -27,7 +27,20 @@
     <div class="topbar-actions">
       <button type="button" class="btn btn-secondary" id="btn-new-section">+ New Section</button>
       <button type="button" class="btn btn-primary" id="btn-import-repo">Import Repo</button>
-      <span class="llm-badge" aria-disabled="true" title="Local LLM integration arrives in Phase 2">LLM: Coming in Phase 2</span>
+      <div class="llm-controls" role="group" aria-label="LLM controls">
+        <span class="llm-state-pill llm-state-OFF" id="llm-state-pill" title="LLM status">
+          <span class="status-dot llm-dot-OFF" id="llm-state-dot" aria-hidden="true"></span>
+          <span id="llm-state-text">OFF</span>
+        </span>
+        <button type="button" class="btn btn-sm btn-secondary" id="btn-llm-toggle">Start</button>
+        <button type="button" class="btn btn-sm btn-run hidden" id="btn-llm-wake">Wake</button>
+        <label class="llm-autowake-pill hidden" id="llm-autowake-wrap" for="llm-autowake-toggle" title="Auto-wake local Ollama when an agent calls Tether">
+          <input type="checkbox" id="llm-autowake-toggle">
+          <span>Auto-Wake</span>
+        </label>
+        <button type="button" class="btn-icon llm-settings-btn" id="btn-llm-settings" title="LLM &amp; workspace settings" aria-label="LLM and workspace settings">⚙</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="btn-toggle-chat" aria-expanded="false" aria-controls="chat-drawer">Chat</button>
+      </div>
     </div>
   </header>
 
@@ -226,6 +239,138 @@
           <button type="button" class="btn btn-danger" id="btn-confirm-delete">Delete</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="Tether Worker chat" aria-hidden="true">
+    <div class="chat-header">
+      <div class="chat-header-title">
+        <h2>Tether Worker</h2>
+        <span class="chat-model-subtitle mono" id="chat-model-subtitle">No model active</span>
+      </div>
+      <div class="chat-header-actions">
+        <span class="chat-pinned-counter" id="chat-pinned-counter">Pinned: 0/5</span>
+        <button type="button" class="btn-icon" id="btn-close-chat" title="Close chat" aria-label="Close chat">&times;</button>
+      </div>
+    </div>
+
+    <div class="chat-toolbar">
+      <label class="checkbox-inline" for="chat-pinned-only">
+        <input type="checkbox" id="chat-pinned-only">
+        <span>Pinned only</span>
+      </label>
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-chat-clear">Clear</button>
+    </div>
+
+    <div class="chat-status-banner hidden" id="chat-status-banner" role="status" aria-live="polite">
+      <span id="chat-status-banner-text"></span>
+      <button type="button" class="btn btn-sm btn-secondary hidden" id="btn-banner-open-settings">Open Settings</button>
+    </div>
+
+    <div class="chat-messages" id="chat-messages" role="log" aria-live="polite">
+      <div class="chat-empty">No messages yet. Ask Tether Worker to check system health, manage actions, or inspect workspace files.</div>
+    </div>
+
+    <div class="chat-thinking hidden" id="chat-thinking" aria-live="polite">
+      <span class="chat-thinking-dot" aria-hidden="true"></span>
+      <span>Thinking…</span>
+    </div>
+
+    <form class="chat-form" id="chat-form">
+      <textarea
+        id="chat-input"
+        class="input chat-input"
+        rows="2"
+        placeholder="Ask Tether Worker… (Enter to send, Shift+Enter for newline)"
+        aria-label="Message to Tether Worker"
+      ></textarea>
+      <button type="submit" class="btn btn-primary" id="btn-chat-send">Send</button>
+    </form>
+  </aside>
+
+  <div class="modal-backdrop hidden" id="llm-settings-modal" role="dialog" aria-modal="true" aria-labelledby="llm-settings-modal-title">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <h2 id="llm-settings-modal-title">LLM &amp; Workspace Settings</h2>
+        <button type="button" class="btn-icon" data-close-modal="llm-settings-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="llm-settings-form" class="modal-body">
+        <div class="field">
+          <label for="settings-provider-mode">Provider Mode</label>
+          <select id="settings-provider-mode" class="input">
+            <option value="ollama">Mode A — Local Ollama (RAM-Aware)</option>
+            <option value="external">Mode B — External OpenAI-Compatible API</option>
+          </select>
+        </div>
+
+        <div id="settings-ollama-fields" class="settings-panel">
+          <div class="field">
+            <label for="settings-ollama-url">Ollama Base URL</label>
+            <input type="text" id="settings-ollama-url" class="input mono" placeholder="127.0.0.1:11434">
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="settings-ollama-model">Model</label>
+              <input type="text" id="settings-ollama-model" class="input mono" placeholder="tether-worker">
+            </div>
+            <div class="field">
+              <label for="settings-ollama-keepalive">Keep Alive</label>
+              <input type="text" id="settings-ollama-keepalive" class="input mono" placeholder="3m">
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="settings-ollama-numctx">Context Window (num_ctx)</label>
+              <input type="number" id="settings-ollama-numctx" class="input mono" min="512" max="32768" step="256" placeholder="3072">
+            </div>
+            <div class="field">
+              <label for="settings-ollama-temp">Temperature</label>
+              <input type="number" id="settings-ollama-temp" class="input mono" min="0" max="2" step="0.05" placeholder="0.15">
+            </div>
+          </div>
+          <label class="checkbox-inline" for="settings-autowake">
+            <input type="checkbox" id="settings-autowake">
+            <span>Auto-Wake for Agents</span>
+          </label>
+        </div>
+
+        <div id="settings-external-fields" class="settings-panel hidden">
+          <div class="field">
+            <label for="settings-ext-label">Provider Label</label>
+            <input type="text" id="settings-ext-label" class="input" placeholder="OpenRouter / NVIDIA / OpenAI">
+          </div>
+          <div class="field">
+            <label for="settings-ext-url">Base URL</label>
+            <input type="text" id="settings-ext-url" class="input mono" placeholder="openrouter.ai/api/v1">
+          </div>
+          <div class="field">
+            <label for="settings-ext-model">Model Name</label>
+            <input type="text" id="settings-ext-model" class="input mono" placeholder="openai/gpt-4o-mini">
+          </div>
+          <div class="field">
+            <label for="settings-ext-key">API Key</label>
+            <div class="input-group">
+              <input type="password" id="settings-ext-key" class="input mono" autocomplete="off" placeholder="Enter new API key (optional)">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-api-key">Clear Key</button>
+            </div>
+            <p class="field-hint" id="settings-ext-key-status">No API key saved</p>
+            <p class="field-hint">API keys are stored only in owner-only secrets.json — never in SQLite or git.</p>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="settings-allowed-roots">Allowed Workspace Roots (one directory path per line)</label>
+          <textarea id="settings-allowed-roots" class="input mono textarea" rows="3" placeholder="/home/user/projects"></textarea>
+          <div class="settings-roots-actions">
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-settings-add-root">Add Folder…</button>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="llm-settings-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-llm-settings-save">Save Settings</button>
+        </div>
+      </form>
     </div>
   </div>
 

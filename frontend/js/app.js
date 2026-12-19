@@ -1,3 +1,4 @@
+import { createChatController } from "/js/chat.js";
 import { LogViewer } from "/js/logs.js";
 
 const VALID_CATEGORIES = [
@@ -28,6 +29,7 @@ const state = {
 
 const el = {};
 let logViewer = null;
+let chatController = null;
 
 function cacheElements() {
   el.telemetryCpu = document.getElementById("telemetry-cpu");
@@ -1221,6 +1223,17 @@ async function init() {
 
   bindEvents();
   connectStatusWs();
+
+  chatController = createChatController({
+    apiRequest,
+    showToast,
+    openModal,
+    closeModal,
+    openConfirmModal,
+    hasNativeFolderPicker,
+    onActionsChanged: () => loadSections(),
+  });
+  await chatController.init();
 
   try {
     await loadSections({ preserveSelection: false });
