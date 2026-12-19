@@ -82,3 +82,41 @@ class WindowsAdapter(OSAdapter):
 
     def elevate_command(self, command: list[str]) -> list[str]:
         return ["powershell", "-NoProfile", "-Command", "Start-Process", "-Verb", "RunAs", *command]
+
+    async def run_elevated_shell(
+        self,
+        command: str,
+        cwd: Path,
+        timeout: float = 60.0,
+    ) -> tuple[int, str, str]:
+        """Run an approved shell command via Windows UAC PowerShell RunAs (Tier 3)."""
+        escaped_cmd = command.replace("'", "''")
+        escaped_cwd = str(cwd).replace("'", "''")
+        ps_script = (
+            "$p = Start-Process -FilePath 'cmd.exe' "
+            f"-ArgumentList '/c', '{escaped_cmd}' "
+            f"-WorkingDirectory '{escaped_cwd}' "
+            "-Verb RunAs -Wait -PassThru; "
+            "exit $p.ExitCode"
+        )
+        proc = await asyncio.create_subprocess_exec(
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            ps_script,
+            cwd=str(cwd),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(),
+                timeout=timeout,
+            )
+        except TimeoutError:
+            await self.kill_process_tree(proc)
+            raise
+
+        stdout_text = stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else ""
+        stderr_text = stderr_bytes.decode("utf-8", errors="replace") if stderr_bytes else ""
+        return (proc.returncode if proc.returncode is not None else 1, stdout_text, stderr_text)

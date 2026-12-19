@@ -4,12 +4,13 @@ set -euo pipefail
 # Strict PATH to prevent binary hijacking
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
 
-ACTION="${1:-}"
-
+# Validate argument count before reading $1 (safe with set -u)
 if [[ $# -ne 1 ]]; then
   echo "DENIED: exactly one action is required." >&2
   exit 126
 fi
+
+ACTION="$1"
 
 case "$ACTION" in
   read-sensors)

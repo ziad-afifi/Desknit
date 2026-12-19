@@ -74,6 +74,15 @@ class OSAdapter(ABC):
     def elevate_command(self, command: list[str]) -> list[str]:
         """Wrap a command list with the platform's interactive elevation prompt."""
 
+    @abstractmethod
+    async def run_elevated_shell(
+        self,
+        command: str,
+        cwd: Path,
+        timeout: float = 60.0,
+    ) -> tuple[int, str, str]:
+        """Run an approved shell command with native OS interactive elevation (Tier 3)."""
+
     def get_telemetry(self) -> TelemetrySnapshot:
         """Collect CPU, RAM, and temperature metrics without failing on missing sensors."""
         cpu_percent = round(float(psutil.cpu_percent(interval=None)), 1)

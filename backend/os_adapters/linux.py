@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import signal
 from pathlib import Path
 
@@ -92,3 +93,37 @@ class LinuxAdapter(OSAdapter):
 
     def elevate_command(self, command: list[str]) -> list[str]:
         return ["pkexec", *command]
+
+    async def run_elevated_shell(
+        self,
+        command: str,
+        cwd: Path,
+        timeout: float = 60.0,
+    ) -> tuple[int, str, str]:
+        """Run an approved shell command via Polkit pkexec (Tier-3 interactive elevation)."""
+        pkexec_bin = shutil.which("pkexec")
+        if pkexec_bin is None:
+            raise FileNotFoundError("pkexec is not installed on this system")
+
+        proc = await asyncio.create_subprocess_exec(
+            pkexec_bin,
+            "/bin/sh",
+            "-c",
+            command,
+            cwd=str(cwd),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(),
+                timeout=timeout,
+            )
+        except TimeoutError:
+            await self.kill_process_tree(proc)
+            raise
+
+        stdout_text = stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else ""
+        stderr_text = stderr_bytes.decode("utf-8", errors="replace") if stderr_bytes else ""
+        return (proc.returncode if proc.returncode is not None else 1, stdout_text, stderr_text)
