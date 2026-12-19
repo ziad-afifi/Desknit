@@ -345,13 +345,19 @@ async def _pump_websocket(
     transform: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> None:
     async def _sender() -> None:
-        while True:
-            event = await queue.get()
-            await websocket.send_json(transform(event))
+        try:
+            while True:
+                event = await queue.get()
+                await websocket.send_json(transform(event))
+        except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
+            return
 
     async def _receiver() -> None:
-        while True:
-            await websocket.receive_text()
+        try:
+            while True:
+                await websocket.receive_text()
+        except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
+            return
 
     sender_task = asyncio.create_task(_sender())
     receiver_task = asyncio.create_task(_receiver())

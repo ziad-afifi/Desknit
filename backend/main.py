@@ -14,16 +14,21 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psutil
 import uvicorn
 from fastapi import FastAPI, HTTPException, status
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from backend.api import routes_actions
+from backend.api import routes_actions, routes_chat
 from backend.config import APP_NAME, FRONTEND_DIR, HOST, PORT, get_db_path
 from backend.db import Database
+from backend.llm_manager import LLMManager
 from backend.os_adapters import OSAdapter, get_os_adapter
 from backend.process_manager import ProcessManager
+from backend.secrets_store import SecretsStore
+from backend.tools.registry import ToolRegistry
+from backend.tools.safe_tools import SafeToolExecutor
 
 _SERVER_READY_TIMEOUT_SEC = 10.0
 _SERVER_POLL_INTERVAL_SEC = 0.05
@@ -65,6 +70,10 @@ def create_app(
     db_path: Path | None = None,
     os_adapter: OSAdapter | None = None,
     frontend_dir: Path | None = None,
+    secrets_path: Path | None = None,
+    tldr_cache_dir: Path | None = None,
+    ollama_transport: httpx.AsyncBaseTransport | None = None,
+    external_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Create and configure the Tether FastAPI application."""
     ui_dir = Path(frontend_dir) if frontend_dir is not None else FRONTEND_DIR
@@ -75,12 +84,31 @@ def create_app(
         db = Database(db_path if db_path is not None else get_db_path())
         db.init_db()
         pm = ProcessManager(os_adapter=adapter)
+        secrets_store = SecretsStore(secrets_path=secrets_path)
+        tool_executor = SafeToolExecutor(
+            db=db,
+            process_manager=pm,
+            os_adapter=adapter,
+            secrets_path=secrets_store.secrets_path,
+            tldr_cache_dir=tldr_cache_dir,
+        )
+        tool_registry = ToolRegistry(tool_executor)
+        llm_manager = LLMManager(
+            db=db,
+            secrets_store=secrets_store,
+            tool_registry=tool_registry,
+            ollama_transport=ollama_transport,
+            external_transport=external_transport,
+        )
         # Prime psutil's non-blocking CPU delta counter so the first telemetry poll is accurate.
         psutil.cpu_percent(interval=None)
 
         fastapi_app.state.os_adapter = adapter
         fastapi_app.state.db = db
         fastapi_app.state.process_manager = pm
+        fastapi_app.state.secrets_store = secrets_store
+        fastapi_app.state.tool_registry = tool_registry
+        fastapi_app.state.llm_manager = llm_manager
         try:
             yield
         finally:
@@ -88,6 +116,7 @@ def create_app(
 
     fastapi_app = FastAPI(title=APP_NAME, lifespan=lifespan)
     fastapi_app.include_router(routes_actions.router)
+    fastapi_app.include_router(routes_chat.router)
 
     @fastapi_app.get("/", response_model=None)
     async def index() -> Response:
