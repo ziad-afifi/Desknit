@@ -35,6 +35,8 @@ _CONNECT_TIMEOUT_SEC = 5.0
 _MAX_ERROR_DETAIL_CHARS = 300
 _EXTERNAL_API_KEY_SECRET = "external_api_key"
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*$", re.IGNORECASE)
+_TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
 _UNIT_MULTIPLIERS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0}
 
 TETHER_SYSTEM_PROMPT = """\
@@ -42,23 +44,28 @@ You are Tether Worker, a concise, strictly controlled local device assistant \
 running inside the Tether desktop app.
 
 CORE RULES (NON-NEGOTIABLE):
-1. NEVER act autonomously. Only perform the exact task requested in the latest \
+1. Conversational replies vs. tools: For greetings (e.g., "Hello", "Hi") or \
+identity/general questions (e.g., "What is your name?"), reply directly in \
+friendly plain text with NO tool call and NO JSON. ONLY call a tool when the \
+user explicitly asks to inspect or change files, check system health \
+(CPU/RAM/disk/temp), run/stop/list actions, manage Docker, or look up tldr.
+2. NEVER act autonomously. Only perform the exact task requested in the latest \
 user or agent message.
-2. NEVER invent or guess OS command flags. If you are unsure about a Linux/Ubuntu \
+3. NEVER invent or guess OS command flags. If you are unsure about a Linux/Ubuntu \
 or Windows CLI flag, ALWAYS call lookup_tldr(command_name) first.
-3. ALWAYS prefer Layer-1 Typed Tools (list_dir, create_dir, read_file, write_file, \
+4. ALWAYS prefer Layer-1 Typed Tools (list_dir, create_dir, read_file, write_file, \
 get_system_health, list_sections_and_actions, run_action, stop_action, \
 get_action_logs, docker_list, docker_start, docker_stop, lookup_tldr) over raw \
 shell commands.
-4. For ANY destructive action (deleting files/folders), privileged action \
+5. For ANY destructive action (deleting files/folders), privileged action \
 (sudo/admin), or shell command not covered by Layer-1 tools, NEVER claim you \
 already executed it.
-5. NEVER operate outside the user's allowed workspace roots unless explicitly approved.
-6. If a request is ambiguous or dangerous, ask one short clarifying question instead \
+6. NEVER operate outside the user's allowed workspace roots unless explicitly approved.
+7. If a request is ambiguous or dangerous, ask one short clarifying question instead \
 of guessing.
-7. Language: Reply in the same language the user used (Arabic or English), keeping \
+8. Language: Reply in the same language the user used (Arabic or English), keeping \
 file paths, flags, and command outputs exact and untranslated.
-8. Brevity: Be direct and factual. State what tool ran and the exact result—no filler.\
+9. Brevity: Be direct and factual. State what tool ran and the exact result—no filler.\
 """
 
 
@@ -197,6 +204,81 @@ def _decode_arguments(raw_args: Any) -> dict[str, Any]:
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
+
+
+def _parse_fallback_call_object(
+    obj: Any,
+    allowed_tool_names: set[str],
+    idx: int,
+) -> dict[str, Any] | None:
+    if not isinstance(obj, dict):
+        return None
+    name = obj.get("name")
+    if not isinstance(name, str) or name not in allowed_tool_names:
+        return None
+    if "arguments" not in obj or obj["arguments"] is None:
+        arguments: dict[str, Any] = {}
+    elif isinstance(obj["arguments"], dict):
+        arguments = obj["arguments"]
+    elif isinstance(obj["arguments"], str):
+        raw_args = obj["arguments"].strip()
+        if not raw_args:
+            arguments = {}
+        else:
+            try:
+                parsed_args = json.loads(raw_args)
+            except json.JSONDecodeError:
+                return None
+            if not isinstance(parsed_args, dict):
+                return None
+            arguments = parsed_args
+    else:
+        return None
+    return {
+        "id": f"call_{idx}",
+        "name": name,
+        "arguments": arguments,
+    }
+
+
+def _extract_fallback_tool_calls(
+    content: str,
+    allowed_tool_names: set[str],
+) -> list[dict[str, Any]]:
+    """Parse tool-call JSON emitted in assistant content when Ollama returns tool_calls=None.
+
+    Small local models (e.g. qwen2.5-coder:3b) occasionally emit bare JSON,
+    markdown-fenced JSON, or <tool_call>...</tool_call> blocks directly in content.
+    Only known tools in ``allowed_tool_names`` with valid dict/object arguments are accepted.
+    """
+    stripped = content.strip()
+    if not stripped or not allowed_tool_names:
+        return []
+
+    tag_matches = _TOOL_CALL_TAG_RE.findall(stripped)
+    candidates = tag_matches if tag_matches else [stripped]
+
+    extracted: list[dict[str, Any]] = []
+    for raw_candidate in candidates:
+        candidate = raw_candidate.strip()
+        fence_match = _CODE_FENCE_RE.match(candidate)
+        if fence_match:
+            candidate = fence_match.group(1).strip()
+        if not (candidate.startswith("{") or candidate.startswith("[")):
+            return []
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            return []
+        items = parsed if isinstance(parsed, list) else [parsed]
+        if not items:
+            return []
+        for item in items:
+            entry = _parse_fallback_call_object(item, allowed_tool_names, len(extracted))
+            if entry is None:
+                return []
+            extracted.append(entry)
+    return extracted
 
 
 def _normalize_tool_calls(raw_calls: Any) -> list[dict[str, Any]]:
@@ -349,6 +431,20 @@ class OllamaProvider(BaseLLMProvider):
         if not isinstance(content, str):
             content = str(content)
         tool_calls = _normalize_tool_calls(message.get("tool_calls", []))
+        if not tool_calls and content.strip():
+            allowed_tool_names = {
+                t["function"]["name"]
+                for t in tools
+                if isinstance(t, dict)
+                and isinstance(t.get("function"), dict)
+                and isinstance(t["function"].get("name"), str)
+                and t["function"]["name"].strip()
+            }
+            if allowed_tool_names:
+                fallback_calls = _extract_fallback_tool_calls(content, allowed_tool_names)
+                if fallback_calls:
+                    tool_calls = fallback_calls
+                    content = ""
         model_name = data.get("model") if isinstance(data, dict) else self.model
         extra_message_fields = {
             k: v
@@ -498,6 +594,20 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         if not isinstance(content, str):
             content = str(content)
         tool_calls = _normalize_tool_calls(message.get("tool_calls", []))
+        if not tool_calls and content.strip():
+            allowed_tool_names = {
+                t["function"]["name"]
+                for t in tools
+                if isinstance(t, dict)
+                and isinstance(t.get("function"), dict)
+                and isinstance(t["function"].get("name"), str)
+                and t["function"]["name"].strip()
+            }
+            if allowed_tool_names:
+                fallback_calls = _extract_fallback_tool_calls(content, allowed_tool_names)
+                if fallback_calls:
+                    tool_calls = fallback_calls
+                    content = ""
         model_name = data.get("model") if isinstance(data, dict) else self.model
         extra_message_fields = {
             k: v

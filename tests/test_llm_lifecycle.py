@@ -21,6 +21,7 @@ from backend.llm_manager import (
     LLMManager,
     LLMSleepingError,
     LLMState,
+    _extract_fallback_tool_calls,
     _normalize_messages_for_ollama,
     parse_keep_alive_seconds,
 )
@@ -556,3 +557,149 @@ def test_normalize_messages_for_ollama_strips_extra_provider_fields() -> None:
     # Original input remains untouched.
     assert "extra_content" in original[0]
     assert "extra_content" in original[0]["tool_calls"][0]
+
+
+def test_extract_fallback_tool_calls_parsing_and_safety() -> None:
+    allowed = {"get_system_health", "list_dir"}
+
+    assert _extract_fallback_tool_calls(
+        '{"name": "get_system_health", "arguments": {}}', allowed
+    ) == [{"id": "call_0", "name": "get_system_health", "arguments": {}}]
+
+    assert _extract_fallback_tool_calls('{"name": "get_system_health"}', allowed) == [
+        {"id": "call_0", "name": "get_system_health", "arguments": {}}
+    ]
+
+    assert _extract_fallback_tool_calls(
+        '{"name": "list_dir", "arguments": "{\\"path\\": \\".\\"}"}', allowed
+    ) == [{"id": "call_0", "name": "list_dir", "arguments": {"path": "."}}]
+
+    assert _extract_fallback_tool_calls(
+        '<tool_call>{"name": "get_system_health", "arguments": {}}</tool_call>',
+        allowed,
+    ) == [{"id": "call_0", "name": "get_system_health", "arguments": {}}]
+
+    assert _extract_fallback_tool_calls(
+        '<tool_call>{"name": "get_system_health"}</tool_call>\n'
+        '<tool_call>{"name": "list_dir", "arguments": {"path": "."}}</tool_call>',
+        allowed,
+    ) == [
+        {"id": "call_0", "name": "get_system_health", "arguments": {}},
+        {"id": "call_1", "name": "list_dir", "arguments": {"path": "."}},
+    ]
+
+    assert _extract_fallback_tool_calls(
+        '```json\n{"name": "get_system_health", "arguments": {}}\n```',
+        allowed,
+    ) == [{"id": "call_0", "name": "get_system_health", "arguments": {}}]
+
+    assert _extract_fallback_tool_calls(
+        '[{"name": "get_system_health"}, {"name": "list_dir", "arguments": {}}]',
+        allowed,
+    ) == [
+        {"id": "call_0", "name": "get_system_health", "arguments": {}},
+        {"id": "call_1", "name": "list_dir", "arguments": {}},
+    ]
+
+    # Prose, unknown tools, invalid arguments, and empty allowlists must never trigger.
+    assert _extract_fallback_tool_calls("Hello! How can I help?", allowed) == []
+    assert (
+        _extract_fallback_tool_calls('{"name": "not_a_tool", "arguments": {}}', allowed) == []
+    )
+    assert (
+        _extract_fallback_tool_calls(
+            '{"name": "get_system_health", "arguments": ["bad"]}', allowed
+        )
+        == []
+    )
+    assert _extract_fallback_tool_calls('{"name": "get_system_health"}', set()) == []
+
+
+@pytest.mark.parametrize(
+    "raw_content",
+    [
+        '{"name": "get_system_health", "arguments": {}}',
+        '{"name": "get_system_health"}',
+        '<tool_call>{"name": "get_system_health", "arguments": {}}</tool_call>',
+        '```json\n{"name": "get_system_health", "arguments": {}}\n```',
+    ],
+)
+async def test_ollama_fallback_tool_call_executes_real_tool_loop(
+    tmp_path: Path, raw_content: str
+) -> None:
+    call_count = 0
+
+    def ollama_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        assert request.url.path == "/api/chat"
+        if call_count == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "model": "tether-worker",
+                    "message": {
+                        "role": "assistant",
+                        "content": raw_content,
+                        "tool_calls": None,
+                    },
+                },
+            )
+        payload = json.loads(request.content.decode("utf-8"))
+        tool_msg = next(m for m in payload["messages"] if m["role"] == "tool")
+        tool_result = json.loads(tool_msg["content"])
+        assert tool_result["ok"] is True
+        return httpx.Response(
+            200,
+            json={
+                "model": "tether-worker",
+                "message": {
+                    "role": "assistant",
+                    "content": "RAM usage looks healthy.",
+                },
+            },
+        )
+
+    _db, _secrets, manager, _clock = _make_harness(tmp_path, ollama_handler=ollama_handler)
+    reply = await manager.chat("Check my RAM usage right now", caller="ui")
+
+    assert call_count == 2
+    assert reply["assistant_message"]["content"] == "RAM usage looks healthy."
+    assert len(reply["tool_traces"]) == 1
+    assert reply["tool_traces"][0]["name"] == "get_system_health"
+    assert reply["tool_traces"][0]["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "raw_content",
+    [
+        "Hello! How can I help?",
+        '{"name": "not_a_tool", "arguments": {}}',
+    ],
+)
+async def test_ollama_fallback_ignores_prose_and_unknown_tools(
+    tmp_path: Path, raw_content: str
+) -> None:
+    call_count = 0
+
+    def ollama_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        return httpx.Response(
+            200,
+            json={
+                "model": "tether-worker",
+                "message": {
+                    "role": "assistant",
+                    "content": raw_content,
+                    "tool_calls": None,
+                },
+            },
+        )
+
+    _db, _secrets, manager, _clock = _make_harness(tmp_path, ollama_handler=ollama_handler)
+    reply = await manager.chat("Hello", caller="ui")
+
+    assert call_count == 1
+    assert reply["assistant_message"]["content"] == raw_content
+    assert reply["tool_traces"] == []
