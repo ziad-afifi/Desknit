@@ -237,7 +237,7 @@ async def llm_complete(
         audit_args,
         "ok",
     )
-    return result
+    return {**result, "ok": True}
 
 
 @agent_router.get("/api/v1/agent/health")
@@ -258,7 +258,7 @@ async def agent_health(request: Request) -> dict[str, Any]:
         None,
         "ok",
     )
-    return result
+    return {**result, "ok": True}
 
 
 @agent_router.get("/api/v1/agent/actions")
@@ -279,7 +279,7 @@ async def agent_list_actions(request: Request) -> dict[str, Any]:
         None,
         "ok",
     )
-    return result
+    return {**result, "ok": True}
 
 
 @agent_router.post("/api/v1/agent/actions/{action_id}/run")
@@ -312,7 +312,7 @@ async def agent_run_action(action_id: int, request: Request) -> dict[str, Any]:
         request, caller.identity, caller.scope, caller.client_ip,
         endpoint, audit_args, "ok",
     )
-    return result
+    return {**result, "ok": True}
 
 
 @agent_router.post("/api/v1/agent/actions/{action_id}/stop")
@@ -345,7 +345,7 @@ async def agent_stop_action(action_id: int, request: Request) -> dict[str, Any]:
         request, caller.identity, caller.scope, caller.client_ip,
         endpoint, audit_args, "ok",
     )
-    return result
+    return {**result, "ok": True}
 
 
 @agent_router.get("/api/v1/agent/actions/{action_id}/logs")
@@ -377,7 +377,7 @@ async def agent_get_action_logs(
         request, caller.identity, caller.scope, caller.client_ip,
         endpoint, audit_args, "ok",
     )
-    return result
+    return {**result, "ok": True}
 
 
 @agent_router.post("/api/v1/agent/propose")
@@ -417,7 +417,7 @@ async def agent_propose_command(
         request, caller.identity, caller.scope, caller.client_ip,
         endpoint, audit_args, "ok",
     )
-    return approval
+    return {**approval, "ok": True}
 
 
 @agent_router.get("/api/v1/agent/approvals/{approval_id}")
@@ -445,7 +445,7 @@ async def agent_get_approval(approval_id: int, request: Request) -> dict[str, An
         request, caller.identity, caller.scope, caller.client_ip,
         endpoint, audit_args, "ok",
     )
-    return row
+    return {**row, "ok": True}
 
 
 @agent_router.post("/api/v1/agent/fs")
@@ -497,7 +497,7 @@ async def agent_fs(payload: AgentFsRequest, request: Request) -> dict[str, Any]:
         request, caller.identity, caller.scope, caller.client_ip,
         endpoint, audit_args, "ok",
     )
-    return result
+    return {**result, "ok": True}
 
 
 @agent_router.post("/api/v1/agent/delete")
@@ -537,7 +537,7 @@ async def agent_delete_path(
         request, caller.identity, caller.scope, caller.client_ip,
         endpoint, audit_args, "ok",
     )
-    return approval
+    return {**approval, "ok": True}
 
 
 @admin_router.get("/api/audit")

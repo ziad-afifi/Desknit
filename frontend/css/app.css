@@ -895,6 +895,15 @@ input[type="checkbox"] {
   padding: 16px;
 }
 
+/* Explicit stacking order so secondary modals opened from another modal always render above it. */
+#action-modal {
+  z-index: 130;
+}
+
+#confirm-modal {
+  z-index: 160;
+}
+
 .modal {
   width: 100%;
   max-height: 90vh;

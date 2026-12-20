@@ -73,6 +73,7 @@ export function createApprovalsController({
     filter: "PENDING",
     pendingCount: 0,
     loading: false,
+    loadSeq: 0,
     modalOpen: false,
     executingIds: new Set(),
   };
@@ -129,7 +130,8 @@ export function createApprovalsController({
 
     const details = document.createElement("details");
     details.className = "approval-output-details";
-    details.open = approval.status === "FAILED";
+    // Expand output for both FAILED and EXECUTED so exit-0 output is immediately visible.
+    details.open = approval.status === "FAILED" || approval.status === "EXECUTED";
 
     const summary = document.createElement("summary");
     summary.textContent = stderrText && !stdoutText ? "Error output" : "Command output";
@@ -388,6 +390,8 @@ export function createApprovalsController({
   }
 
   async function loadApprovals({ silent = false } = {}) {
+    // Monotonic sequence prevents older in-flight responses from overwriting newer state.
+    const seq = ++state.loadSeq;
     state.loading = true;
     if (!silent) renderList();
 
@@ -395,17 +399,21 @@ export function createApprovalsController({
       const query =
         state.filter === "PENDING" ? "/api/approvals?status=PENDING" : "/api/approvals";
       const data = await apiRequest(query);
+      if (seq !== state.loadSeq) return;
       state.approvals = Array.isArray(data?.approvals) ? data.approvals : [];
       if (data?.pending_count !== undefined) {
         setPendingCount(data.pending_count);
       }
     } catch (err) {
+      if (seq !== state.loadSeq) return;
       if (!silent) {
         showToast(`Failed to load approvals: ${err.message}`, "error");
       }
     } finally {
-      state.loading = false;
-      renderList();
+      if (seq === state.loadSeq) {
+        state.loading = false;
+        renderList();
+      }
     }
   }
 
@@ -480,6 +488,17 @@ export function createApprovalsController({
     if (!isVisible) return;
 
     const approval = payload.approval;
+    if (approval && payload.type === "approval_created") {
+      // Prepend immediately so the new card appears even if a just-executed card is showing,
+      // then reconcile with the server via silent reload.
+      state.approvals = [
+        approval,
+        ...state.approvals.filter((item) => item.id !== approval.id),
+      ];
+      renderList();
+      loadApprovals({ silent: true });
+      return;
+    }
     if (approval && payload.type === "approval_updated") {
       const idx = state.approvals.findIndex((item) => item.id === approval.id);
       if (idx >= 0) {
@@ -525,7 +544,16 @@ export function createApprovalsController({
       });
     }
     if (el.btnRefresh) {
-      el.btnRefresh.addEventListener("click", () => loadApprovals());
+      el.btnRefresh.addEventListener("click", async () => {
+        el.btnRefresh.disabled = true;
+        el.btnRefresh.textContent = "Refreshing…";
+        try {
+          await loadApprovals();
+        } finally {
+          el.btnRefresh.disabled = false;
+          el.btnRefresh.textContent = "Refresh";
+        }
+      });
     }
   }
 

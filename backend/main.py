@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 import psutil
 import uvicorn
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from backend.api import routes_actions, routes_agent, routes_approvals, routes_chat, routes_network
@@ -146,6 +146,15 @@ def create_app(
             await pm.shutdown_all()
 
     fastapi_app = FastAPI(title=APP_NAME, lifespan=lifespan)
+
+    @fastapi_app.middleware("http")
+    async def _no_store_api_cache(request: Request, call_next):
+        response = await call_next(request)
+        # Defense-in-depth against browser/WebKitGTK caching dynamic API GET responses.
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
     mcp_server, mcp_http_app = build_embedded_mcp_server(fastapi_app)
     mcp_server_holder["server"] = mcp_server
     fastapi_app.state.mcp_server = mcp_server

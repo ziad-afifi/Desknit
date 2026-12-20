@@ -89,12 +89,19 @@ def test_x_tether_token_and_bearer_header_both_work(tmp_path: Path) -> None:
 
         r1 = client.get("/api/v1/agent/health", headers={"X-Tether-Token": loc})
         assert r1.status_code == 200
+        assert r1.json()["ok"] is True
+        assert r1.headers.get("cache-control") == "no-store"
+
+        r_approvals = client.get("/api/approvals")
+        assert r_approvals.status_code == 200
+        assert r_approvals.headers.get("cache-control") == "no-store"
 
         r2 = client.get(
             "/api/v1/agent/health",
             headers={"Authorization": f"Bearer {rem}"},
         )
         assert r2.status_code == 200
+        assert r2.json()["ok"] is True
 
 
 def test_llm_complete_prompt_messages_no_chat_persistence_and_lifecycle_gates(
@@ -151,6 +158,7 @@ def test_llm_complete_prompt_messages_no_chat_persistence_and_lifecycle_gates(
         )
         assert r_prompt.status_code == 200
         data = r_prompt.json()
+        assert data["ok"] is True
         assert data["content"] == "pong"
         assert data["provider_mode"] == "ollama"
         assert data["choices"][0]["message"]["content"] == "pong"
@@ -242,6 +250,7 @@ def test_local_agent_full_capabilities_and_workspace_sandbox(tmp_path: Path) -> 
         assert client.get("/api/v1/agent/health", headers=headers).status_code == 200
         actions_resp = client.get("/api/v1/agent/actions", headers=headers)
         assert actions_resp.status_code == 200
+        assert actions_resp.json()["ok"] is True
         assert any(
             a["id"] == action_id
             for s in actions_resp.json()["sections"]
@@ -272,6 +281,7 @@ def test_local_agent_full_capabilities_and_workspace_sandbox(tmp_path: Path) -> 
         )
         assert prop_resp.status_code == 200
         prop = prop_resp.json()
+        assert prop["ok"] is True
         assert prop["status"] == "pending_approval"
         assert prop["approval"]["status"] == "PENDING"
         assert prop["approval"]["requester"] == "Local Agent"
@@ -356,6 +366,7 @@ def test_remote_agent_rbac_allows_safe_ops_and_denies_fs_and_delete(
         )
         assert prop_resp.status_code == 200
         prop = prop_resp.json()
+        assert prop["ok"] is True
         assert prop["status"] == "pending_approval"
         approval = prop["approval"]
         assert approval["status"] == "PENDING"
@@ -365,6 +376,7 @@ def test_remote_agent_rbac_allows_safe_ops_and_denies_fs_and_delete(
             f"/api/v1/agent/approvals/{approval['id']}", headers=headers
         )
         assert get_app.status_code == 200
+        assert get_app.json()["ok"] is True
         assert get_app.json()["id"] == approval["id"]
 
         # Forbidden for Remote Agent.

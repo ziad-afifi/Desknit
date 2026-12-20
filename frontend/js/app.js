@@ -112,6 +112,8 @@ async function apiRequest(path, options = {}) {
   const init = {
     method: options.method || "GET",
     headers: { ...(options.headers || {}) },
+    // Prevent WebKitGTK/PyWebView from serving stale cached GET responses for dynamic API routes.
+    cache: "no-store",
   };
   if (options.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
@@ -1062,9 +1064,20 @@ function bindEvents() {
 
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    for (const backdrop of document.querySelectorAll(".modal-backdrop:not(.hidden)")) {
-      closeModal(backdrop);
+    const openModals = Array.from(document.querySelectorAll(".modal-backdrop:not(.hidden)"));
+    if (openModals.length === 0) return;
+    // Close only the topmost visible modal (highest computed z-index; ties broken by last in DOM).
+    let topModal = openModals[0];
+    let topZ = Number.parseInt(window.getComputedStyle(topModal).zIndex, 10) || 0;
+    for (let i = 1; i < openModals.length; i += 1) {
+      const candidate = openModals[i];
+      const z = Number.parseInt(window.getComputedStyle(candidate).zIndex, 10) || 0;
+      if (z >= topZ) {
+        topModal = candidate;
+        topZ = z;
+      }
     }
+    closeModal(topModal);
   });
 
   // Section form submit
