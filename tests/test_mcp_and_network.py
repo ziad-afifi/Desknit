@@ -583,3 +583,88 @@ def test_lan_sessions_updated_broadcast_on_lifecycle_events(
                 assert lan_events == [{"type": "lan_sessions_updated", "active_sessions": 0}]
 
     asyncio.run(_run())
+
+
+def test_lan_mutating_requests_audited_and_gets_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _make_test_app(tmp_path)
+
+    async def _run() -> None:
+        async with app.router.lifespan_context(app):
+            events: list[dict[str, Any]] = []
+            orig_broadcast = app.state.process_manager.broadcast_event
+
+            def _capture(payload: dict[str, Any]) -> None:
+                events.append(payload)
+                orig_broadcast(payload)
+
+            monkeypatch.setattr(app.state.process_manager, "broadcast_event", _capture)
+
+            lan_auth = app.state.lan_auth_manager
+            username, password = lan_auth.ensure_credentials()
+            assert password is not None
+
+            lan_asgi = LANAuthASGIWrapper(app, lan_auth)
+            lan_transport = httpx.ASGITransport(app=lan_asgi, client=("192.168.1.77", 54322))
+            async with httpx.AsyncClient(
+                transport=lan_transport,
+                base_url="http://192.168.1.50:7740",
+            ) as lan_client:
+                login_resp = await lan_client.post(
+                    "/api/lan/login",
+                    json={"username": username, "password": password},
+                )
+                assert login_resp.status_code == 200
+
+                # Noisy GET polling should not add audit rows.
+                before_logs = app.state.db.list_audit_logs(limit=100)
+                get_resp = await lan_client.get("/api/sections")
+                assert get_resp.status_code == 200
+                assert len(app.state.db.list_audit_logs(limit=100)) == len(before_logs)
+
+                # Allowed mutating POST logs status="ok" and broadcasts audit_log_added.
+                events.clear()
+                create_resp = await lan_client.post(
+                    "/api/sections",
+                    json={"name": "LAN Section"},
+                )
+                assert create_resp.status_code in {200, 201}
+
+                # Loopback-only POST blocked from LAN logs status="denied".
+                toggle_resp = await lan_client.post(
+                    "/api/network/lan/toggle",
+                    json={"enabled": False},
+                )
+                assert toggle_resp.status_code == 403
+
+                lan_logs = [
+                    log
+                    for log in app.state.db.list_audit_logs(limit=100)
+                    if log["caller_identity"] == "LAN User"
+                ]
+                create_logs = [
+                    log for log in lan_logs if log["endpoint_or_tool"] == "POST /api/sections"
+                ]
+                assert len(create_logs) == 1
+                assert create_logs[0]["status"] == "ok"
+                assert create_logs[0]["token_scope"] == "lan"
+                assert create_logs[0]["client_ip"] == "192.168.1.77"
+                assert json.loads(create_logs[0]["arguments_json"]) == {"username": username}
+
+                toggle_logs = [
+                    log
+                    for log in lan_logs
+                    if log["endpoint_or_tool"] == "POST /api/network/lan/toggle"
+                ]
+                assert len(toggle_logs) == 1
+                assert toggle_logs[0]["status"] == "denied"
+                assert toggle_logs[0]["token_scope"] == "lan"
+                assert toggle_logs[0]["detail"] == "HTTP 403"
+
+                audit_events = [e for e in events if e.get("type") == "audit_log_added"]
+                audit_endpoints = {e["log"]["endpoint_or_tool"] for e in audit_events}
+                assert "POST /api/sections" in audit_endpoints
+                assert "POST /api/network/lan/toggle" in audit_endpoints
+
+    asyncio.run(_run())

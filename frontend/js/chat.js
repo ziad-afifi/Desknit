@@ -654,6 +654,19 @@ export function createChatController({
     return distance <= NEAR_BOTTOM_THRESHOLD_PX;
   }
 
+  function upsertMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.id !== undefined && msg.id !== null) {
+      const idStr = String(msg.id);
+      const idx = state.messages.findIndex((existing) => String(existing?.id) === idStr);
+      if (idx >= 0) {
+        state.messages[idx] = msg;
+        return;
+      }
+    }
+    state.messages.push(msg);
+  }
+
   function handleChatMessageAdded(message) {
     if (!message || typeof message !== "object" || message.id === undefined || message.id === null) {
       return;
@@ -801,8 +814,9 @@ export function createChatController({
       });
       el.input.value = "";
 
-      if (result?.user_message) state.messages.push(result.user_message);
-      if (result?.assistant_message) state.messages.push(result.assistant_message);
+      // Upsert because /api/chat/send broadcasts chat_message_added over WS before returning JSON.
+      upsertMessage(result?.user_message);
+      upsertMessage(result?.assistant_message);
       if (result?.pinned_count !== undefined) {
         state.pinnedCount = Number(result.pinned_count);
       }

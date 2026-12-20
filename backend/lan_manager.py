@@ -27,6 +27,7 @@ _EXEMPT_HTTP_PATHS = frozenset(
         "/api/health",
     }
 )
+_MUTATING_HTTP_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _STARTUP_TIMEOUT_SEC = 5.0
 _STARTUP_POLL_INTERVAL_SEC = 0.05
 _STOP_TIMEOUT_SEC = 5.0
@@ -136,14 +137,60 @@ class LANAuthASGIWrapper:
             return
 
         cookie_val = _parse_session_cookie(lan_scope)
-        if self.lan_auth_manager.validate_session(cookie_val) is None:
+        session = self.lan_auth_manager.validate_session(cookie_val)
+        if session is None:
             if path.startswith("/api/") or path in {"/mcp", "/mcp/"}:
                 await _send_json_401(send)
             else:
                 await _send_login_redirect(send)
             return
 
-        await self.app(lan_scope, receive, send)
+        method = str(lan_scope.get("method") or "").upper()
+        if method not in _MUTATING_HTTP_METHODS or not path.startswith("/api/"):
+            await self.app(lan_scope, receive, send)
+            return
+
+        # Exempt auth routes already returned above, so they never double-log.
+        status_code: int | None = None
+
+        async def _wrapped_send(message: dict[str, Any]) -> None:
+            nonlocal status_code
+            if message.get("type") == "http.response.start":
+                raw_status = message.get("status")
+                if isinstance(raw_status, int):
+                    status_code = raw_status
+            await send(message)
+
+        try:
+            await self.app(lan_scope, receive, _wrapped_send)
+        finally:
+            # Guard audit persistence and broadcast so logging failures never break LAN requests.
+            try:
+                client = lan_scope.get("client")
+                client_ip = (
+                    str(client[0]) if isinstance(client, (tuple, list)) and client else ""
+                )
+                audit_status = (
+                    "ok"
+                    if (status_code and status_code < 400)
+                    else ("denied" if status_code in {401, 403} else "error")
+                )
+                row = self.lan_auth_manager.db.add_audit_log(
+                    "LAN User",
+                    f"{method} {path}",
+                    token_scope="lan",
+                    client_ip=client_ip,
+                    arguments={"username": session.get("username", "")},
+                    status=audit_status,
+                    detail=f"HTTP {status_code}" if status_code else "",
+                )
+                process_manager = getattr(
+                    getattr(self.app, "state", None), "process_manager", None
+                )
+                if process_manager is not None:
+                    process_manager.broadcast_event({"type": "audit_log_added", "log": row})
+            except Exception:
+                pass
 
 
 def _default_server_factory(asgi_app: ASGIApp, host: str, port: int) -> uvicorn.Server:
