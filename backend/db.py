@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from backend.config import (
+    AUDIT_MAX_ARGS_CHARS,
+    DEFAULT_TUNNEL_PROVIDER,
     MAX_PINNED_MESSAGES,
     OLLAMA_DEFAULT_BASE_URL,
     OLLAMA_DEFAULT_KEEP_ALIVE,
@@ -22,12 +24,25 @@ from backend.config import (
     VALID_ACTION_CATEGORIES,
     VALID_APPROVAL_REQUESTERS,
     VALID_APPROVAL_STATUSES,
+    VALID_AUDIT_CALLERS,
+    VALID_AUDIT_STATUSES,
     VALID_CHAT_ROLES,
     VALID_LLM_PROVIDER_MODES,
     VALID_RISK_LEVELS,
+    VALID_TUNNEL_PROVIDERS,
 )
 
 _FORBIDDEN_SETTING_SUBSTRINGS = ("api_key", "secret", "token", "password")
+_AUDIT_REDACT_SUBSTRINGS = (
+    "token",
+    "secret",
+    "password",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "passphrase",
+)
 
 
 class PinLimitExceededError(ValueError):
@@ -190,6 +205,83 @@ def _row_to_approval(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _validate_audit_caller(caller_identity: str) -> str:
+    if caller_identity not in VALID_AUDIT_CALLERS:
+        allowed = ", ".join(VALID_AUDIT_CALLERS)
+        raise ValueError(f"Invalid caller_identity {caller_identity!r}; expected one of: {allowed}")
+    return caller_identity
+
+
+def _validate_audit_status(status: str) -> str:
+    if status not in VALID_AUDIT_STATUSES:
+        allowed = ", ".join(VALID_AUDIT_STATUSES)
+        raise ValueError(f"Invalid audit status {status!r}; expected one of: {allowed}")
+    return status
+
+
+def _redact_audit_value(val: Any) -> Any:
+    """Recursively mask values whose dict keys look like credentials before audit logging."""
+    if isinstance(val, dict):
+        redacted: dict[str, Any] = {}
+        for k, v in val.items():
+            key_str = str(k)
+            lower_key = key_str.lower()
+            if any(part in lower_key for part in _AUDIT_REDACT_SUBSTRINGS):
+                redacted[key_str] = "[REDACTED]"
+            else:
+                redacted[key_str] = _redact_audit_value(v)
+        return redacted
+    if isinstance(val, (list, tuple)):
+        return [_redact_audit_value(item) for item in val]
+    return val
+
+
+def _serialize_audit_arguments(arguments: Any) -> str:
+    """Redact, JSON-serialize, and cap audit arguments while keeping stored text valid JSON."""
+    safe_val = {} if arguments is None else _redact_audit_value(arguments)
+    serialized = json.dumps(safe_val, default=str)
+    if len(serialized) <= AUDIT_MAX_ARGS_CHARS:
+        return serialized
+    # Reserve room for wrapper overhead so the truncated payload remains valid JSON and <= limit.
+    wrapper_overhead = len(json.dumps({"_truncated": ""}))
+    keep_len = max(0, AUDIT_MAX_ARGS_CHARS - wrapper_overhead)
+    prefix = serialized[:keep_len]
+    wrapped = json.dumps({"_truncated": prefix})
+    # JSON escaping can expand quotes/backslashes inside prefix; trim until it fits.
+    while len(wrapped) > AUDIT_MAX_ARGS_CHARS and prefix:
+        prefix = prefix[:-1]
+        wrapped = json.dumps({"_truncated": prefix})
+    return wrapped
+
+
+def _row_to_audit_log(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "created_at": row["created_at"],
+        "caller_identity": row["caller_identity"],
+        "token_scope": row["token_scope"],
+        "client_ip": row["client_ip"],
+        "endpoint_or_tool": row["endpoint_or_tool"],
+        "arguments_json": row["arguments_json"],
+        "status": row["status"],
+        "detail": row["detail"],
+    }
+
+
+def _row_to_lan_session(row: sqlite3.Row) -> dict[str, Any]:
+    # Intentionally omit session_id_hash from all returned session dictionaries.
+    return {
+        "id": int(row["id"]),
+        "username": row["username"],
+        "client_ip": row["client_ip"],
+        "user_agent": row["user_agent"],
+        "created_at": row["created_at"],
+        "last_seen_at": row["last_seen_at"],
+        "expires_at": row["expires_at"],
+        "revoked_at": row["revoked_at"],
+    }
+
+
 def _row_to_action(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": int(row["id"]),
@@ -313,6 +405,41 @@ CREATE INDEX IF NOT EXISTS idx_approval_requests_status_created
     ON approval_requests(status, created_at DESC, id DESC);
 """
 
+_MIGRATION_4_SQL = """
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    caller_identity TEXT NOT NULL,
+    token_scope TEXT NOT NULL DEFAULT 'local',
+    client_ip TEXT NOT NULL DEFAULT '',
+    endpoint_or_tool TEXT NOT NULL,
+    arguments_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'ok',
+    detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created
+    ON audit_logs(created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_caller_status
+    ON audit_logs(caller_identity, status);
+
+CREATE TABLE IF NOT EXISTS lan_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id_hash TEXT NOT NULL UNIQUE,
+    username TEXT NOT NULL,
+    client_ip TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_lan_sessions_hash
+    ON lan_sessions(session_id_hash);
+"""
+
 
 class Database:
     """Thin typed wrapper around stdlib sqlite3 for Tether persistence."""
@@ -376,6 +503,12 @@ class Database:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (3, _utc_now_iso()),
+                )
+            if 4 not in applied:
+                conn.executescript(_MIGRATION_4_SQL)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (4, _utc_now_iso()),
                 )
 
             self._seed_demo_if_needed(conn)
@@ -1132,3 +1265,221 @@ class Database:
                 "SELECT * FROM approval_requests WHERE id = ?", (approval_id,)
             ).fetchone()
         return _row_to_approval(row) if row else None
+
+    # --- Audit Logs, LAN Sessions & Network Settings (Phase 4) ---
+
+    def add_audit_log(
+        self,
+        caller_identity: str,
+        endpoint_or_tool: str,
+        *,
+        token_scope: str = "local",
+        client_ip: str = "",
+        arguments: Any = None,
+        status: str = "ok",
+        detail: str = "",
+    ) -> dict[str, Any]:
+        """Insert a redacted, size-capped audit log entry."""
+        clean_caller = _validate_audit_caller(caller_identity)
+        clean_endpoint = _require_non_empty(endpoint_or_tool, "endpoint_or_tool")
+        clean_status = _validate_audit_status(status)
+        arguments_json = _serialize_audit_arguments(arguments)
+        now = _utc_now_iso()
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO audit_logs (
+                    created_at, caller_identity, token_scope, client_ip,
+                    endpoint_or_tool, arguments_json, status, detail
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    clean_caller,
+                    str(token_scope),
+                    str(client_ip),
+                    clean_endpoint,
+                    arguments_json,
+                    clean_status,
+                    str(detail),
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM audit_logs WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return _row_to_audit_log(row)
+
+    def list_audit_logs(
+        self,
+        *,
+        caller: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return audit log entries newest first, optionally filtered by caller and status."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if caller is not None:
+            _validate_audit_caller(caller)
+            clauses.append("caller_identity = ?")
+            params.append(caller)
+        if status is not None:
+            _validate_audit_status(status)
+            clauses.append("status = ?")
+            params.append(status)
+
+        clamped_limit = max(1, min(500, int(limit)))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(clamped_limit)
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM audit_logs {where_sql} ORDER BY id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [_row_to_audit_log(row) for row in rows]
+
+    def create_lan_session(
+        self,
+        session_id_hash: str,
+        username: str,
+        client_ip: str,
+        user_agent: str,
+        expires_at: str,
+    ) -> dict[str, Any]:
+        """Persist a new hashed LAN session and return its public metadata."""
+        clean_hash = _require_non_empty(session_id_hash, "session_id_hash")
+        clean_user = _require_non_empty(username, "username")
+        clean_expires = _require_non_empty(expires_at, "expires_at")
+        now = _utc_now_iso()
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO lan_sessions (
+                    session_id_hash, username, client_ip, user_agent,
+                    created_at, last_seen_at, expires_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_hash,
+                    clean_user,
+                    str(client_ip),
+                    str(user_agent),
+                    now,
+                    now,
+                    clean_expires,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM lan_sessions WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return _row_to_lan_session(row)
+
+    def get_active_lan_session(self, session_id_hash: str) -> dict[str, Any] | None:
+        """Return an unrevoked, unexpired LAN session matching the hash and refresh last_seen."""
+        if not session_id_hash:
+            return None
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM lan_sessions
+                WHERE session_id_hash = ? AND revoked_at IS NULL AND expires_at > ?
+                """,
+                (session_id_hash, now),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                "UPDATE lan_sessions SET last_seen_at = ? WHERE id = ?",
+                (now, int(row["id"])),
+            )
+            updated = conn.execute(
+                "SELECT * FROM lan_sessions WHERE id = ?", (int(row["id"]),)
+            ).fetchone()
+        return _row_to_lan_session(updated) if updated else None
+
+    def list_active_lan_sessions(self) -> list[dict[str, Any]]:
+        """Return all unrevoked, unexpired LAN sessions ordered newest first."""
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM lan_sessions
+                WHERE revoked_at IS NULL AND expires_at > ?
+                ORDER BY id DESC
+                """,
+                (now,),
+            ).fetchall()
+        return [_row_to_lan_session(row) for row in rows]
+
+    def revoke_lan_session(self, session_id: int) -> bool:
+        """Revoke a single active LAN session by ID. Returns True if revoked."""
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE lan_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (now, int(session_id)),
+            )
+            return cursor.rowcount > 0
+
+    def revoke_all_lan_sessions(self) -> int:
+        """Revoke all active LAN sessions and return how many were revoked."""
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE lan_sessions SET revoked_at = ? WHERE revoked_at IS NULL",
+                (now,),
+            )
+            return cursor.rowcount
+
+    def get_network_settings(self) -> dict[str, Any]:
+        """Return persisted non-secret network preferences (tunnel enablement stays ephemeral)."""
+        provider = DEFAULT_TUNNEL_PROVIDER
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'tunnel_provider'"
+            ).fetchone()
+        if row is not None:
+            try:
+                parsed = json.loads(row["value_json"])
+            except json.JSONDecodeError:
+                parsed = None
+            if parsed in VALID_TUNNEL_PROVIDERS:
+                provider = parsed
+        return {"tunnel_provider": provider}
+
+    def update_network_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Validate and persist non-secret network settings, rejecting secret-like keys."""
+        validated: dict[str, Any] = {}
+        for key, value in updates.items():
+            lower_key = str(key).lower()
+            if any(part in lower_key for part in _FORBIDDEN_SETTING_SUBSTRINGS):
+                raise ValueError("Secrets must be stored in SecretsStore, not SQLite")
+            if key == "tunnel_provider":
+                if value not in VALID_TUNNEL_PROVIDERS:
+                    allowed = ", ".join(VALID_TUNNEL_PROVIDERS)
+                    raise ValueError(
+                        f"Invalid tunnel_provider {value!r}; expected one of: {allowed}"
+                    )
+                validated[key] = value
+
+        if validated:
+            now = _utc_now_iso()
+            with self._connect() as conn:
+                for key, value in validated.items():
+                    conn.execute(
+                        """
+                        INSERT INTO app_settings (key, value_json, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            value_json = excluded.value_json,
+                            updated_at = excluded.updated_at
+                        """,
+                        (key, json.dumps(value), now),
+                    )
+        return self.get_network_settings()

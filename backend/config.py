@@ -45,6 +45,19 @@ ROOT_HELPER_PATH = Path("/usr/local/bin/tether-root-helper")
 ROOT_HELPER_READ_ACTIONS = ("read-sensors", "docker-status", "apt-check-updates")
 ROOT_HELPER_MUTATING_ACTIONS = ("restart-docker",)
 ROOT_HELPER_ALL_ACTIONS = ROOT_HELPER_READ_ACTIONS + ROOT_HELPER_MUTATING_ACTIONS
+# Phase 4 external agent, audit log, LAN auth, and remote tunnel defaults
+REMOTE_TUNNEL_PORT = 7741
+VALID_TUNNEL_PROVIDERS = ("cloudflared", "tailscale")
+DEFAULT_TUNNEL_PROVIDER = "cloudflared"
+VALID_AUDIT_CALLERS = ("User", "Local Agent", "Remote Agent", "LAN User")
+VALID_AUDIT_STATUSES = ("ok", "denied", "error")
+AUDIT_MAX_ARGS_CHARS = 2000
+LAN_LOGIN_RATE_LIMIT_MAX = 5
+LAN_LOGIN_RATE_LIMIT_WINDOW_SEC = 60.0
+LAN_OTP_TTL_SEC = 300.0
+LAN_SESSION_TTL_SEC = 86400.0
+LAN_SESSION_COOKIE_NAME = "tether_lan_session"
+LAN_PBKDF2_ITERATIONS = 600_000
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
