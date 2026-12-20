@@ -93,6 +93,24 @@ def _record_audit(
             pass
 
 
+def _broadcast_lan_sessions(request: Request) -> None:
+    """Broadcast the active LAN session count so open desktop modals stay in sync."""
+    pm = getattr(request.app.state, "process_manager", None)
+    if pm is None:
+        return
+    try:
+        active_sessions = len(_get_db(request).list_active_lan_sessions())
+        pm.broadcast_event(
+            {
+                "type": "lan_sessions_updated",
+                "active_sessions": active_sessions,
+            }
+        )
+    except Exception:
+        # Broadcast failures must never fail session HTTP endpoints.
+        pass
+
+
 def _set_lan_session_cookie(response: RedirectResponse | JSONResponse, raw_token: str) -> None:
     response.set_cookie(
         key=LAN_SESSION_COOKIE_NAME,
@@ -136,6 +154,7 @@ async def lan_pair(code: str, request: Request) -> RedirectResponse:
     username = lan_auth.get_username()
     user_agent = request.headers.get("User-Agent", "")
     raw_token, _session = lan_auth.create_session(username, _client_ip(request), user_agent)
+    _broadcast_lan_sessions(request)
     _record_audit(
         request,
         caller_identity="LAN User",
@@ -185,6 +204,7 @@ async def lan_login(payload: LANLoginRequest, request: Request) -> JSONResponse:
 
     user_agent = request.headers.get("User-Agent", "")
     raw_token, _session = lan_auth.create_session(payload.username, client_ip, user_agent)
+    _broadcast_lan_sessions(request)
     _record_audit(
         request,
         caller_identity="LAN User",
@@ -205,6 +225,7 @@ async def lan_logout(request: Request) -> JSONResponse:
         session = _get_lan_auth(request).validate_session(raw_cookie)
         if session is not None:
             _get_db(request).revoke_lan_session(session["id"])
+            _broadcast_lan_sessions(request)
     response = JSONResponse({"ok": True})
     response.delete_cookie(key=LAN_SESSION_COOKIE_NAME, path="/")
     return response
@@ -259,6 +280,7 @@ async def lan_generate_qr(request: Request) -> dict[str, Any]:
 async def lan_regenerate_credentials(request: Request) -> dict[str, Any]:
     require_loopback_desktop(request)
     username, password = _get_lan_auth(request).regenerate_credentials()
+    _broadcast_lan_sessions(request)
     _record_audit(
         request,
         caller_identity="User",
@@ -289,6 +311,7 @@ async def lan_revoke_session(session_id: int, request: Request) -> dict[str, Any
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Active LAN session {session_id} not found",
         )
+    _broadcast_lan_sessions(request)
     return {"revoked": True, "sessions": db.list_active_lan_sessions()}
 
 
@@ -296,6 +319,7 @@ async def lan_revoke_session(session_id: int, request: Request) -> dict[str, Any
 async def lan_revoke_all_sessions(request: Request) -> dict[str, Any]:
     require_loopback_desktop(request)
     count = _get_db(request).revoke_all_lan_sessions()
+    _broadcast_lan_sessions(request)
     return {"revoked_count": count, "sessions": []}
 
 

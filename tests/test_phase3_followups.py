@@ -421,3 +421,67 @@ async def test_llm_recovery_negative_cases(
     assert len(fake_rm.calls) == 2
     assert db.list_approval_requests() == []
     assert "nothing was actually queued" in res_rm["assistant_message"]["content"]
+
+
+async def test_llm_recovery_deterministic_run_without_cwd_uses_allowed_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, db, _queue, _registry, llm = _make_harness(tmp_path)
+
+    fake = _ScriptedProvider(
+        [
+            LLMResponse(content="I cannot run commands directly."),
+            LLMResponse(content="Still unable to call tools."),
+        ]
+    )
+    monkeypatch.setattr(llm, "_build_ollama_provider", lambda _settings: fake)
+
+    result = await llm.chat("run whoami")
+    assert len(fake.calls) == 2
+
+    approvals = db.list_approval_requests()
+    assert len(approvals) == 1
+    assert approvals[0]["tool_name"] == "propose_shell_command"
+    assert approvals[0]["status"] == "PENDING"
+    assert approvals[0]["arguments"]["command"] == "whoami"
+    assert approvals[0]["arguments"]["cwd"] == str(workspace)
+    assert result["tool_traces"][0]["fallback"] is True
+    assert result["assistant_message"]["content"].startswith(
+        f"Queued for approval #{approvals[0]['id']}:"
+    )
+
+    # Questions and multi-line inputs must not trigger the no-cwd fallback.
+    assert _parse_deterministic_layer2_fallback("run what is my user", str(workspace)) is None
+    assert _parse_deterministic_layer2_fallback("run whoami?", str(workspace)) is None
+    assert _parse_deterministic_layer2_fallback("run echo a\necho b", str(workspace)) is None
+
+
+def test_chat_send_broadcasts_user_and_assistant_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from backend.main import create_app
+
+    app = create_app(
+        db_path=tmp_path / "chat_sync.db",
+        secrets_path=tmp_path / "secrets.json",
+        tldr_cache_dir=tmp_path / "tldr",
+    )
+    with TestClient(app, base_url="http://127.0.0.1:7740") as client:
+        events: list[dict[str, Any]] = []
+        monkeypatch.setattr(app.state.process_manager, "broadcast_event", events.append)
+
+        fake = _ScriptedProvider([LLMResponse(content="Hello from Tether!")])
+        monkeypatch.setattr(app.state.llm_manager, "_build_ollama_provider", lambda _s: fake)
+
+        resp = client.post("/api/chat/send", json={"message": "Hi there"})
+        assert resp.status_code == 200
+        body = resp.json()
+
+        chat_events = [e for e in events if e.get("type") == "chat_message_added"]
+        assert len(chat_events) == 2
+        assert chat_events[0]["message"]["id"] == body["user_message"]["id"]
+        assert chat_events[0]["message"]["role"] == "user"
+        assert chat_events[1]["message"]["id"] == body["assistant_message"]["id"]
+        assert chat_events[1]["message"]["role"] == "assistant"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 from fastapi.testclient import TestClient
@@ -95,6 +96,17 @@ def test_list_approvals_initially_empty_and_ws_snapshot_includes_count(
             assert snapshot["pending_approvals"] == 0
 
 
+def _next_event_of_type(
+    status_ws: Any, event_type: str, *, max_events: int = 10
+) -> dict[str, Any]:
+    """Read WS events until the requested type arrives, skipping unrelated broadcasts."""
+    for _ in range(max_events):
+        event = status_ws.receive_json()
+        if event.get("type") == event_type:
+            return event
+    raise AssertionError(f"Did not receive '{event_type}' within {max_events} WS events")
+
+
 def test_propose_shell_command_queues_broadcasts_approves_and_prevents_double_exec(
     tmp_path: Path,
 ) -> None:
@@ -155,7 +167,7 @@ def test_propose_shell_command_queues_broadcasts_approves_and_prevents_double_ex
             assert "approved-ok" in approved["output"]
             assert marker.exists()
 
-            updated_event = status_ws.receive_json()
+            updated_event = _next_event_of_type(status_ws, "approval_updated")
             assert updated_event["type"] == "approval_updated"
             assert updated_event["pending_count"] == 0
             assert updated_event["approval"]["id"] == approval_id

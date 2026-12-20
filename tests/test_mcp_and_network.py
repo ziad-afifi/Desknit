@@ -513,3 +513,73 @@ def test_tunnel_manager_cloudflared_and_tailscale_mocks(tmp_path: Path) -> None:
             assert created_servers[-1].stopped is True
 
     asyncio.run(_run())
+
+
+def test_lan_sessions_updated_broadcast_on_lifecycle_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _make_test_app(tmp_path)
+
+    async def _run() -> None:
+        async with app.router.lifespan_context(app):
+            events: list[dict[str, Any]] = []
+            orig_broadcast = app.state.process_manager.broadcast_event
+
+            def _capture(payload: dict[str, Any]) -> None:
+                events.append(payload)
+                orig_broadcast(payload)
+
+            monkeypatch.setattr(app.state.process_manager, "broadcast_event", _capture)
+
+            lan_auth = app.state.lan_auth_manager
+            username, password = lan_auth.ensure_credentials()
+            assert password is not None
+
+            lan_asgi = LANAuthASGIWrapper(app, lan_auth)
+            lan_transport = httpx.ASGITransport(app=lan_asgi, client=("192.168.1.88", 55555))
+            async with httpx.AsyncClient(
+                transport=lan_transport,
+                base_url="http://192.168.1.50:7740",
+            ) as lan_client:
+                # /pair emits active_sessions == 1
+                pairing = lan_auth.create_pairing_code("http://192.168.1.50:7740")
+                events.clear()
+                pair_resp = await lan_client.get(
+                    f"/pair?code={pairing['code']}",
+                    follow_redirects=False,
+                )
+                assert pair_resp.status_code == 302
+                lan_events = [e for e in events if e.get("type") == "lan_sessions_updated"]
+                assert lan_events == [{"type": "lan_sessions_updated", "active_sessions": 1}]
+
+                # /api/lan/login emits active_sessions == 2
+                events.clear()
+                login_resp = await lan_client.post(
+                    "/api/lan/login",
+                    json={"username": username, "password": password},
+                )
+                assert login_resp.status_code == 200
+                lan_events = [e for e in events if e.get("type") == "lan_sessions_updated"]
+                assert lan_events == [{"type": "lan_sessions_updated", "active_sessions": 2}]
+
+                # /api/lan/logout emits active_sessions == 1
+                events.clear()
+                logout_resp = await lan_client.post("/api/lan/logout")
+                assert logout_resp.status_code == 200
+                lan_events = [e for e in events if e.get("type") == "lan_sessions_updated"]
+                assert lan_events == [{"type": "lan_sessions_updated", "active_sessions": 1}]
+
+            # Loopback revoke-all emits active_sessions == 0
+            local_transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 55556))
+            async with httpx.AsyncClient(
+                transport=local_transport,
+                base_url="http://127.0.0.1:7740",
+            ) as local_client:
+                events.clear()
+                revoke_resp = await local_client.post("/api/network/lan/sessions/revoke-all")
+                assert revoke_resp.status_code == 200
+                assert revoke_resp.json()["revoked_count"] == 1
+                lan_events = [e for e in events if e.get("type") == "lan_sessions_updated"]
+                assert lan_events == [{"type": "lan_sessions_updated", "active_sessions": 0}]
+
+    asyncio.run(_run())

@@ -134,6 +134,7 @@ export function createNetworkController({
     btnLanCopyPassword: document.getElementById("btn-lan-copy-password"),
     btnLanDismissPassword: document.getElementById("btn-lan-dismiss-password"),
     lanSessionsCount: document.getElementById("lan-sessions-count"),
+    btnLanSessionsRefresh: document.getElementById("btn-lan-sessions-refresh"),
     btnLanRevokeAll: document.getElementById("btn-lan-revoke-all"),
     lanSessionsList: document.getElementById("lan-sessions-list"),
 
@@ -448,6 +449,36 @@ export function createNetworkController({
     }
   }
 
+  async function loadLanSessions() {
+    if (el.btnLanSessionsRefresh) {
+      el.btnLanSessionsRefresh.disabled = true;
+      el.btnLanSessionsRefresh.textContent = "Refreshing…";
+    }
+    try {
+      await fetchLanSessions();
+    } finally {
+      if (el.btnLanSessionsRefresh) {
+        el.btnLanSessionsRefresh.disabled = false;
+        el.btnLanSessionsRefresh.textContent = "Refresh";
+      }
+    }
+  }
+
+  function handleLanSessionsEvent(payload) {
+    if (typeof payload?.active_sessions === "number") {
+      const count = payload.active_sessions;
+      state.lan.active_sessions = count;
+      if (el.lanSessionsCount) {
+        el.lanSessionsCount.textContent = `${count} active session${count === 1 ? "" : "s"}`;
+      }
+    }
+    // Immediately refresh the session list when the modal is open on desktop.
+    const isOpen = Boolean(el.modal && !el.modal.classList.contains("hidden"));
+    if (isOpen && !state.desktopOnlyBlocked) {
+      void fetchLanSessions();
+    }
+  }
+
   async function copyToken(scope) {
     try {
       const data = await apiRequest("/api/tokens/reveal", {
@@ -734,6 +765,9 @@ export function createNetworkController({
         renderLan();
       });
     }
+    if (el.btnLanSessionsRefresh) {
+      el.btnLanSessionsRefresh.addEventListener("click", loadLanSessions);
+    }
     if (el.btnLanRevokeAll) {
       el.btnLanRevokeAll.addEventListener("click", revokeAllSessions);
     }
@@ -764,5 +798,6 @@ export function createNetworkController({
     init,
     openNetworkModal,
     closeNetworkModal,
+    handleLanSessionsEvent,
   };
 }

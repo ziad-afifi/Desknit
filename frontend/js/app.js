@@ -284,6 +284,8 @@ function connectStatusWs() {
       if (chatController) chatController.handleChatMessageAdded(payload.message);
     } else if (payload.type === "audit_log_added") {
       if (activityController) activityController.handleAuditEvent(payload);
+    } else if (payload.type === "lan_sessions_updated") {
+      if (networkController) networkController.handleLanSessionsEvent(payload);
     }
   };
 

@@ -60,6 +60,14 @@ _FALLBACK_RUN_RE = re.compile(
     r"^(?:please\s+)?(?:run|execute)\s+(?P<command>.+?)\s+in\s+(?P<cwd>\S+)\s*$",
     re.IGNORECASE,
 )
+_FALLBACK_RUN_NO_CWD_RE = re.compile(
+    r"^(?:please\s+)?(?:run|execute)\s+(?P<command>.+?)\s*$",
+    re.IGNORECASE,
+)
+_FALLBACK_QUESTION_PREFIX_RE = re.compile(
+    r"^(?:how|what|why|when|where|which)\b",
+    re.IGNORECASE,
+)
 _LAYER2_RECOVERY_NUDGE = (
     "You did not call any tool, so nothing was queued. "
     "If the user asked to run a command, call propose_shell_command now. "
@@ -220,8 +228,11 @@ def _strip_wrapping_quotes(token: str) -> str:
     return cleaned
 
 
-def _parse_deterministic_layer2_fallback(user_msg: str) -> tuple[str, dict[str, Any]] | None:
-    """Parse an unambiguous delete or run-in-dir request for deterministic approval queueing."""
+def _parse_deterministic_layer2_fallback(
+    user_msg: str,
+    default_cwd: str | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Parse an unambiguous delete or run request for deterministic approval queueing."""
     stripped = user_msg.strip()
     delete_match = _FALLBACK_DELETE_RE.match(stripped)
     if delete_match:
@@ -244,6 +255,25 @@ def _parse_deterministic_layer2_fallback(user_msg: str) -> tuple[str, dict[str, 
             "cwd": cwd,
             "reason": _AUTO_QUEUE_REASON,
         }
+
+    # Secondary strict fallback when the user omits `in <cwd>` (e.g. "run whoami").
+    if default_cwd:
+        run_no_cwd_match = _FALLBACK_RUN_NO_CWD_RE.match(stripped)
+        if run_no_cwd_match:
+            command = _strip_wrapping_quotes(run_no_cwd_match.group("command"))
+            if (
+                command
+                and "\n" not in command
+                and "\r" not in command
+                and not stripped.endswith("?")
+                and not command.endswith("?")
+                and not _FALLBACK_QUESTION_PREFIX_RE.match(command)
+            ):
+                return "propose_shell_command", {
+                    "command": command,
+                    "cwd": default_cwd,
+                    "reason": _AUTO_QUEUE_REASON,
+                }
     return None
 
 
@@ -1041,7 +1071,11 @@ class LLMManager:
                 assistant_text = followup_response.content.strip() or _summarize_traces(traces)
 
             if not _has_layer2_trace(traces):
-                parsed = _parse_deterministic_layer2_fallback(clean_user_message)
+                default_cwd = (settings.get("allowed_roots") or [str(Path.home())])[0]
+                parsed = _parse_deterministic_layer2_fallback(
+                    clean_user_message,
+                    default_cwd=default_cwd,
+                )
                 if parsed is not None:
                     fb_tool_name, fb_args = parsed
                     tool_res = await self.tool_registry.execute(

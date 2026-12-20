@@ -155,6 +155,18 @@ async def send_chat_message(
             detail=str(exc),
         ) from exc
 
+    pm = getattr(request.app.state, "process_manager", None)
+    if pm is not None:
+        # Broadcast both messages so other open clients (desktop <-> phone) stay live;
+        # the originating client deduplicates by message id.
+        for key in ("user_message", "assistant_message"):
+            msg = result.get(key)
+            if msg is not None:
+                try:
+                    pm.broadcast_event({"type": "chat_message_added", "message": msg})
+                except Exception:
+                    pass
+
     return {
         **result,
         "pinned_count": db.get_pinned_count(),
