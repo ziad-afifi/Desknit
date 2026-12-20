@@ -70,6 +70,7 @@ export function createNetworkController({
       enabled: false,
       provider: "cloudflared",
       public_url: null,
+      recent_output: "",
       remote_port: 7741,
       cloudflared_installed: false,
       tailscale_installed: false,
@@ -147,6 +148,8 @@ export function createNetworkController({
     tunnelPublicWrap: document.getElementById("tunnel-public-wrap"),
     tunnelPublicUrl: document.getElementById("tunnel-public-url"),
     btnTunnelCopyUrl: document.getElementById("btn-tunnel-copy-url"),
+    tunnelOutputBox: document.getElementById("tunnel-output-box"),
+    tunnelOutputPre: document.getElementById("tunnel-output-pre"),
     tunnelErrorBox: document.getElementById("tunnel-error-box"),
   };
 
@@ -385,6 +388,15 @@ export function createNetworkController({
       el.tunnelPublicUrl.textContent = hasUrl ? state.tunnel.public_url : "";
     }
 
+    // Show live CLI output while waiting for a public URL (e.g. Tailscale Funnel setup prompts).
+    const showOutput = Boolean(enabled && !hasUrl && state.tunnel.recent_output);
+    if (el.tunnelOutputBox) {
+      el.tunnelOutputBox.classList.toggle("hidden", !showOutput);
+    }
+    if (el.tunnelOutputPre) {
+      el.tunnelOutputPre.textContent = showOutput ? state.tunnel.recent_output : "";
+    }
+
     setInlineError(el.tunnelErrorBox, state.tunnel.error);
     updateStatusDot();
   }
@@ -477,6 +489,13 @@ export function createNetworkController({
     if (isOpen && !state.desktopOnlyBlocked) {
       void fetchLanSessions();
     }
+  }
+
+  function handleTunnelEvent(payload) {
+    if (!payload?.tunnel) return;
+    state.tunnel = payload.tunnel;
+    renderTunnel();
+    updateStatusDot();
   }
 
   async function copyToken(scope) {
@@ -799,5 +818,6 @@ export function createNetworkController({
     openNetworkModal,
     closeNetworkModal,
     handleLanSessionsEvent,
+    handleTunnelEvent,
   };
 }

@@ -2281,6 +2281,25 @@ input[type="checkbox"] {
   white-space: pre;
 }
 
+.net-tunnel-output-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-terminal);
+  color: #d6dde7;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 140px;
+  overflow: auto;
+  /* Explicitly keep CLI messages (e.g. Tailscale enablement URLs) selectable for copying. */
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
 .net-callout {
   padding: 9px 12px;
   border-radius: var(--radius-sm);

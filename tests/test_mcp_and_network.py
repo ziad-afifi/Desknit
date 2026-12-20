@@ -485,9 +485,9 @@ def test_tunnel_manager_cloudflared_and_tailscale_mocks(tmp_path: Path) -> None:
             assert cf_proc in fake_os.killed_procs
             assert created_servers[-1].stopped is True
 
-            # Switch to tailscale and parse .ts.net URL
+            # Switch to tailscale and parse .ts.net URL (stripping trailing slash)
             ts_proc = _FakeProcess(
-                stdout_lines=[b"Available on the internet: https://box.tail123.ts.net\n"]
+                stdout_lines=[b"Available on the internet: https://box.tail123.ts.net/\n"]
             )
 
             async def _ts_launcher(_argv: list[str]) -> _FakeProcess:
@@ -511,6 +511,86 @@ def test_tunnel_manager_cloudflared_and_tailscale_mocks(tmp_path: Path) -> None:
             await ts_mgr.stop()
             assert ts_proc in fake_os.killed_procs
             assert created_servers[-1].stopped is True
+
+    asyncio.run(_run())
+
+
+def test_tunnel_manager_recent_output_and_broadcast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _make_test_app(tmp_path)
+
+    async def _run() -> None:
+        async with app.router.lifespan_context(app):
+            events: list[dict[str, Any]] = []
+            orig_broadcast = app.state.process_manager.broadcast_event
+
+            def _capture(payload: dict[str, Any]) -> None:
+                events.append(payload)
+                orig_broadcast(payload)
+
+            monkeypatch.setattr(app.state.process_manager, "broadcast_event", _capture)
+
+            fake_os = _FakeOSAdapter()
+
+            def _server_factory(asgi_app: Any, host: str, port: int) -> _FakeServer:
+                return _FakeServer(asgi_app, host, port)
+
+            # Status message without URL is captured in recent_output
+            msg_proc = _FakeProcess(
+                stderr_lines=[b"Funnel is not enabled on your tailnet\n"]
+            )
+
+            async def _msg_launcher(_argv: list[str]) -> _FakeProcess:
+                return msg_proc
+
+            app.state.db.update_network_settings({"tunnel_provider": "tailscale"})
+            msg_mgr = TunnelManager(
+                app,
+                app.state.db,
+                fake_os,  # type: ignore[arg-type]
+                which_fn=lambda name: f"/usr/bin/{name}",
+                process_launcher=_msg_launcher,
+                server_factory=_server_factory,
+                url_wait_timeout=0.1,
+            )
+            status = await msg_mgr.start()
+            assert status["enabled"] is True
+            assert status["public_url"] is None
+            assert "Funnel is not enabled on your tailnet" in status["recent_output"]
+            assert any(e.get("type") == "tunnel_updated" for e in events)
+
+            stopped = await msg_mgr.stop()
+            assert stopped["recent_output"] == ""
+
+            # When a URL arrives, tunnel_updated is broadcast with the stripped URL
+            events.clear()
+            url_proc = _FakeProcess(
+                stdout_lines=[
+                    b"Starting funnel...\n",
+                    b"Available on the internet: https://box.tail123.ts.net/\n",
+                ]
+            )
+
+            async def _url_launcher(_argv: list[str]) -> _FakeProcess:
+                return url_proc
+
+            url_mgr = TunnelManager(
+                app,
+                app.state.db,
+                fake_os,  # type: ignore[arg-type]
+                which_fn=lambda name: f"/usr/bin/{name}",
+                process_launcher=_url_launcher,
+                server_factory=_server_factory,
+                url_wait_timeout=1.0,
+            )
+            url_status = await url_mgr.start()
+            assert url_status["public_url"] == "https://box.tail123.ts.net"
+            tunnel_events = [e for e in events if e.get("type") == "tunnel_updated"]
+            assert any(
+                e["tunnel"]["public_url"] == "https://box.tail123.ts.net" for e in tunnel_events
+            )
+            await url_mgr.stop()
 
     asyncio.run(_run())
 

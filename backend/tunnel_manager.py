@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import re
 import shutil
@@ -127,6 +128,7 @@ class TunnelManager:
         self._public_url: str | None = None
         self._active_provider: str | None = None
         self._error: str | None = None
+        self._recent_lines: collections.deque[str] = collections.deque(maxlen=10)
 
     @property
     def is_running(self) -> bool:
@@ -155,6 +157,15 @@ class TunnelManager:
             return ([binary, "funnel", str(self.remote_port)], _TAILSCALE_URL_RE)
         raise ValueError(f"Unsupported tunnel provider: {provider!r}")
 
+    def _broadcast_status(self) -> None:
+        """Emit tunnel_updated to UI WebSockets without disrupting stream scanning."""
+        try:
+            pm = getattr(self.parent_app.state, "process_manager", None)
+            if pm is not None and hasattr(pm, "broadcast_event"):
+                pm.broadcast_event({"type": "tunnel_updated", "tunnel": self.get_status()})
+        except Exception:
+            pass
+
     async def _scan_stream(self, stream: Any, pattern: re.Pattern[str]) -> None:
         if stream is None:
             return
@@ -166,12 +177,16 @@ class TunnelManager:
                 line = line_bytes.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
+                self._recent_lines.append(line)
                 if self._public_url is None:
                     match = pattern.search(line)
                     if match:
-                        self._public_url = match.group(0)
+                        # Tailscale prints a trailing slash (e.g. https://host.ts.net/), which
+                        # would otherwise produce //api/v1/... 404s when callers append paths.
+                        self._public_url = match.group(0).rstrip("/")
                         if self._url_event is not None:
                             self._url_event.set()
+                    self._broadcast_status()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -194,6 +209,7 @@ class TunnelManager:
 
         self._error = None
         self._public_url = None
+        self._recent_lines.clear()
         self._active_provider = chosen_provider
         self._url_event = asyncio.Event()
 
@@ -240,15 +256,26 @@ class TunnelManager:
                 break
             if proc.returncode is not None:
                 exit_code = proc.returncode
+                # Capture output before stop() clears _recent_lines so the error stays actionable.
+                tail = "\n".join(self._recent_lines).strip()
                 await self.stop()
-                self._error = f"{chosen_provider} exited early with code {exit_code}"
+                self._error = (
+                    f"{chosen_provider} exited early with code {exit_code}: {tail}"
+                    if tail
+                    else f"{chosen_provider} exited early with code {exit_code}"
+                )
                 raise RuntimeError(self._error)
             await asyncio.sleep(_STARTUP_POLL_INTERVAL_SEC)
 
         if proc.returncode is not None:
             exit_code = proc.returncode
+            tail = "\n".join(self._recent_lines).strip()
             await self.stop()
-            self._error = f"{chosen_provider} exited early with code {exit_code}"
+            self._error = (
+                f"{chosen_provider} exited early with code {exit_code}: {tail}"
+                if tail
+                else f"{chosen_provider} exited early with code {exit_code}"
+            )
             raise RuntimeError(self._error)
 
         return self.get_status()
@@ -286,6 +313,7 @@ class TunnelManager:
                 pass
 
         self._public_url = None
+        self._recent_lines.clear()
         self._active_provider = None
         self._url_event = None
         return self.get_status()
@@ -298,6 +326,7 @@ class TunnelManager:
             "enabled": enabled,
             "provider": provider,
             "public_url": self._public_url if enabled else None,
+            "recent_output": "\n".join(self._recent_lines),
             "remote_port": self.remote_port,
             "cloudflared_installed": self._which("cloudflared") is not None,
             "tailscale_installed": self._which("tailscale") is not None,
