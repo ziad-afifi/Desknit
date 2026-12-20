@@ -20,7 +20,8 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, status
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from backend.api import routes_actions, routes_approvals, routes_chat
+from backend.api import routes_actions, routes_agent, routes_approvals, routes_chat
+from backend.api.auth import LANAuthManager, TokenManager
 from backend.config import APP_NAME, FRONTEND_DIR, HOST, PORT, ROOT_HELPER_PATH, get_db_path
 from backend.db import Database
 from backend.llm_manager import LLMManager
@@ -87,6 +88,9 @@ def create_app(
         db.init_db()
         pm = ProcessManager(os_adapter=adapter)
         secrets_store = SecretsStore(secrets_path=secrets_path)
+        token_manager = TokenManager(secrets_store)
+        token_manager.ensure_tokens()
+        lan_auth_manager = LANAuthManager(db, secrets_store)
         tool_executor = SafeToolExecutor(
             db=db,
             process_manager=pm,
@@ -116,6 +120,9 @@ def create_app(
         fastapi_app.state.db = db
         fastapi_app.state.process_manager = pm
         fastapi_app.state.secrets_store = secrets_store
+        fastapi_app.state.token_manager = token_manager
+        fastapi_app.state.lan_auth_manager = lan_auth_manager
+        fastapi_app.state.safe_tools = tool_executor
         fastapi_app.state.approval_queue = approval_queue
         fastapi_app.state.tool_registry = tool_registry
         fastapi_app.state.llm_manager = llm_manager
@@ -128,6 +135,8 @@ def create_app(
     fastapi_app.include_router(routes_actions.router)
     fastapi_app.include_router(routes_approvals.router)
     fastapi_app.include_router(routes_chat.router)
+    fastapi_app.include_router(routes_agent.agent_router)
+    fastapi_app.include_router(routes_agent.admin_router)
 
     @fastapi_app.get("/", response_model=None)
     async def index() -> Response:

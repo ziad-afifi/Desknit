@@ -77,6 +77,8 @@ _REQUESTER_MAP = {
     "remote_agent": "Remote Agent",
     "agent": "Local Agent",
 }
+_AGENT_CALLERS = frozenset({"agent", "local_agent", "remote_agent"})
+_VALID_COMPLETE_ROLES = frozenset({"system", "user", "assistant"})
 
 TETHER_SYSTEM_PROMPT = """\
 You are Tether Worker, a concise, strictly controlled local device assistant \
@@ -458,6 +460,7 @@ class BaseLLMProvider(ABC):
         *,
         temperature: float,
         num_ctx: int | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         """Send a chat completion request and return a normalized LLMResponse."""
 
@@ -497,18 +500,24 @@ class OllamaProvider(BaseLLMProvider):
         *,
         temperature: float,
         num_ctx: int | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
-        payload = {
+        options: dict[str, Any] = {
+            "num_ctx": num_ctx or OLLAMA_DEFAULT_NUM_CTX,
+            "temperature": temperature,
+        }
+        if max_tokens is not None:
+            options["num_predict"] = int(max_tokens)
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": _normalize_messages_for_ollama(messages),
-            "tools": tools,
             "stream": False,
             "keep_alive": self.keep_alive,
-            "options": {
-                "num_ctx": num_ctx or OLLAMA_DEFAULT_NUM_CTX,
-                "temperature": temperature,
-            },
+            "options": options,
         }
+        # Omit empty tools lists so single-shot completions stay clean across providers.
+        if tools:
+            payload["tools"] = tools
         url = f"{self.base_url}/api/chat"
         try:
             async with self._client() as client:
@@ -644,6 +653,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         *,
         temperature: float,
         num_ctx: int | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         del num_ctx  # OpenAI-compatible chat completions do not use Ollama's num_ctx option.
         trust_env = not _is_local_host(self.base_url)
@@ -656,10 +666,14 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
             "temperature": temperature,
         }
+        # OpenAI-compatible APIs may reject empty tools arrays or tool_choice without tools.
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
 
         try:
             async with httpx.AsyncClient(
@@ -945,12 +959,13 @@ class LLMManager:
         settings = self.db.get_llm_settings()
         state = self._compute_state(settings)
 
+        is_agent_caller = caller in _AGENT_CALLERS
         if state == LLMState.OFF:
             raise LLMDisabledError("LLM is disabled (OFF)")
         if (
             settings["provider_mode"] == "ollama"
             and state == LLMState.IDLE
-            and caller == "agent"
+            and is_agent_caller
             and not settings["auto_wake_for_agents"]
         ):
             raise LLMSleepingError("LLM is sleeping (IDLE) and Auto-Wake for Agents is OFF")
@@ -1075,4 +1090,90 @@ class LLMManager:
             "assistant_message": assistant_msg,
             "tool_traces": traces,
             "llm_status": await self.get_status(),
+        }
+
+    async def complete(
+        self,
+        *,
+        prompt: str | None = None,
+        messages: list[dict[str, Any]] | None = None,
+        system_prompt: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        caller: str = "local_agent",
+    ) -> dict[str, Any]:
+        """Run a single-shot stateless completion without tool execution or chat persistence."""
+        clean_system = system_prompt.strip() if isinstance(system_prompt, str) else ""
+        built_messages: list[dict[str, Any]] = []
+
+        if messages is not None and len(messages) > 0:
+            for item in messages:
+                if not isinstance(item, dict):
+                    raise ValueError("Each message must be an object with role and content")
+                role = item.get("role")
+                content = item.get("content")
+                if role not in _VALID_COMPLETE_ROLES or not isinstance(content, str):
+                    raise ValueError(
+                        "Each message must have role in {'system', 'user', 'assistant'} "
+                        "and string content"
+                    )
+                built_messages.append({"role": role, "content": content})
+            if clean_system and built_messages[0]["role"] != "system":
+                built_messages.insert(0, {"role": "system", "content": clean_system})
+        elif isinstance(prompt, str) and prompt.strip():
+            if clean_system:
+                built_messages.append({"role": "system", "content": clean_system})
+            built_messages.append({"role": "user", "content": prompt.strip()})
+        else:
+            raise ValueError("Either a non-empty prompt or a non-empty messages list is required")
+
+        settings = self.db.get_llm_settings()
+        state = self._compute_state(settings)
+        is_agent_caller = caller in _AGENT_CALLERS
+
+        if state == LLMState.OFF:
+            raise LLMDisabledError("LLM is disabled (OFF)")
+        if (
+            settings["provider_mode"] == "ollama"
+            and state == LLMState.IDLE
+            and is_agent_caller
+            and not settings["auto_wake_for_agents"]
+        ):
+            raise LLMSleepingError("LLM is sleeping (IDLE) and Auto-Wake for Agents is OFF")
+
+        if settings["provider_mode"] == "external":
+            provider: BaseLLMProvider = self._build_external_provider(settings)
+            num_ctx: int | None = None
+        else:
+            provider = self._build_ollama_provider(settings)
+            num_ctx = settings["ollama_num_ctx"]
+
+        effective_temperature = (
+            float(temperature)
+            if temperature is not None
+            else float(settings["ollama_temperature"])
+        )
+        # Run with tools=[] so external agents cannot trigger an autonomous tool loop.
+        response = await provider.chat(
+            built_messages,
+            [],
+            temperature=effective_temperature,
+            num_ctx=num_ctx,
+            max_tokens=max_tokens,
+        )
+        if settings["provider_mode"] == "ollama":
+            self._mark_ollama_active()
+
+        content = response.content.strip()
+        return {
+            "content": content,
+            "model": response.model,
+            "provider_mode": settings["provider_mode"],
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                }
+            ],
         }
