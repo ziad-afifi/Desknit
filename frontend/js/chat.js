@@ -3,8 +3,11 @@
  * Strictly builds dynamic DOM via createElement/textContent with zero external dependencies.
  */
 
+import { copyText } from "/js/clipboard.js";
+
 const LLM_STATUS_POLL_MS = 10000;
 const DEFAULT_MAX_PINNED = 5;
+const NEAR_BOTTOM_THRESHOLD_PX = 80;
 const ACTION_MUTATING_TOOLS = new Set(["run_action", "stop_action"]);
 
 function formatTimestamp(isoString) {
@@ -63,18 +66,78 @@ function deriveShortName(command) {
   return `${cleaned.slice(0, 39)}…`;
 }
 
-function getPendingApprovalIds(toolCalls) {
+function normalizeApprovalId(id) {
+  if (id === undefined || id === null || id === "") return null;
+  return String(id);
+}
+
+function getPendingApprovalEntries(toolCalls) {
   if (!Array.isArray(toolCalls)) return [];
-  const ids = [];
+  const byId = new Map();
   for (const tc of toolCalls) {
     if (tc?.result && typeof tc.result === "object" && tc.result.status === "pending_approval") {
-      const id = tc.result.approval_id ?? tc.result.approval?.id;
-      if (id !== undefined && id !== null && !ids.includes(id)) {
-        ids.push(id);
+      const rawId = tc.result.approval_id ?? tc.result.approval?.id;
+      const key = normalizeApprovalId(rawId);
+      if (key === null) continue;
+      const isFallback = Boolean(tc.fallback);
+      const existing = byId.get(key);
+      if (existing) {
+        existing.fallback = existing.fallback || isFallback;
+      } else {
+        byId.set(key, { id: key, fallback: isFallback });
       }
     }
   }
-  return ids;
+  return Array.from(byId.values());
+}
+
+function formatApprovalButtonState(approvalId, info) {
+  const status = String(info?.status || "PENDING").toUpperCase();
+  const hasRc = info?.returncode !== null && info?.returncode !== undefined;
+  if (status === "EXECUTED") {
+    const rc = hasRc ? info.returncode : 0;
+    return {
+      text: `Approval #${approvalId} — EXECUTED (exit ${rc}) · View result`,
+      modifier: "is-executed",
+    };
+  }
+  if (status === "FAILED") {
+    const rc = hasRc ? info.returncode : "?";
+    return {
+      text: `Approval #${approvalId} — FAILED (exit ${rc}) · View result`,
+      modifier: "is-failed",
+    };
+  }
+  if (status === "REJECTED") {
+    return {
+      text: `Approval #${approvalId} — Rejected`,
+      modifier: "is-rejected",
+    };
+  }
+  if (status === "APPROVED") {
+    return {
+      text: `Approval #${approvalId} — Running…`,
+      modifier: "is-running",
+    };
+  }
+  return {
+    text: `Pending approval #${approvalId} — Review in Approvals`,
+    modifier: "",
+  };
+}
+
+function applyApprovalButtonState(btn, approvalId, info) {
+  const { text, modifier } = formatApprovalButtonState(approvalId, info);
+  btn.classList.remove("is-executed", "is-failed", "is-rejected", "is-running");
+  if (modifier) btn.classList.add(modifier);
+  btn.textContent = text;
+}
+
+function getApprovalResultStatus(msg) {
+  const tc = Array.isArray(msg?.tool_calls) ? msg.tool_calls[0] : null;
+  const raw = tc?.result?.status;
+  if (!raw) return "";
+  return String(raw).toUpperCase();
 }
 
 function getPromotablePreset(toolCalls, defaultCwd) {
@@ -133,6 +196,7 @@ export function createChatController({
   const state = {
     llmStatus: null,
     messages: [],
+    approvalStatus: new Map(),
     pinnedCount: 0,
     maxPinned: DEFAULT_MAX_PINNED,
     pinnedOnly: false,
@@ -315,6 +379,7 @@ export function createChatController({
 
   function buildMessageCard(msg) {
     const isUser = msg.role === "user";
+    const isApprovalResult = msg.tool_name === "approval_result";
     const isPinned = Boolean(msg.is_pinned);
     const pinCapped = !isPinned && state.pinnedCount >= state.maxPinned;
 
@@ -322,6 +387,13 @@ export function createChatController({
     card.className = "chat-msg";
     card.classList.add(isUser ? "chat-msg-user" : "chat-msg-assistant");
     if (isPinned) card.classList.add("chat-msg-pinned");
+    if (isApprovalResult) {
+      card.classList.add("chat-msg-approval-result");
+      const resultStatus = getApprovalResultStatus(msg);
+      if (resultStatus === "EXECUTED") card.classList.add("is-executed");
+      else if (resultStatus === "FAILED") card.classList.add("is-failed");
+      else if (resultStatus === "REJECTED") card.classList.add("is-rejected");
+    }
     card.dataset.messageId = String(msg.id);
 
     const header = document.createElement("div");
@@ -332,7 +404,11 @@ export function createChatController({
 
     const roleEl = document.createElement("span");
     roleEl.className = "chat-msg-role";
-    roleEl.textContent = isUser ? "You" : "Tether Worker";
+    roleEl.textContent = isUser
+      ? "You"
+      : isApprovalResult
+        ? "Approval result"
+        : "Tether Worker";
     meta.appendChild(roleEl);
 
     const tsText = formatTimestamp(msg.created_at);
@@ -371,6 +447,42 @@ export function createChatController({
 
     card.appendChild(header);
 
+    if (isApprovalResult) {
+      const resultPre = document.createElement("pre");
+      resultPre.className = "chat-result-pre mono";
+      resultPre.textContent = msg.content || "";
+      card.appendChild(resultPre);
+
+      const footerActions = document.createElement("div");
+      footerActions.className = "chat-msg-actions";
+
+      if (typeof openApprovalsModal === "function") {
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "btn btn-sm btn-secondary";
+        viewBtn.textContent = "View in Approvals";
+        viewBtn.addEventListener("click", () => openApprovalsModal({ filter: "ALL" }));
+        footerActions.appendChild(viewBtn);
+      }
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn btn-sm btn-secondary";
+      copyBtn.textContent = "Copy";
+      copyBtn.addEventListener("click", async () => {
+        const ok = await copyText(msg.content || "");
+        if (ok) {
+          showToast("Output copied", "success");
+        } else {
+          showToast("Copy failed — select the text manually", "error");
+        }
+      });
+      footerActions.appendChild(copyBtn);
+
+      card.appendChild(footerActions);
+      return card;
+    }
+
     const body = document.createElement("div");
     body.className = "chat-msg-body";
     body.textContent = msg.content || "";
@@ -384,24 +496,50 @@ export function createChatController({
           Array.isArray(state.llmStatus?.allowed_roots) && state.llmStatus.allowed_roots.length > 0
             ? String(state.llmStatus.allowed_roots[0])
             : "";
-        const pendingIds = getPendingApprovalIds(msg.tool_calls);
+        const pendingEntries = getPendingApprovalEntries(msg.tool_calls);
         const preset = getPromotablePreset(msg.tool_calls, defaultCwd);
 
         if (
-          (pendingIds.length > 0 && typeof openApprovalsModal === "function") ||
+          (pendingEntries.length > 0 && typeof openApprovalsModal === "function") ||
           (preset && typeof openActionModalWithPreset === "function")
         ) {
           const footerActions = document.createElement("div");
           footerActions.className = "chat-msg-actions";
 
-          for (const approvalId of pendingIds) {
+          for (const entry of pendingEntries) {
             if (typeof openApprovalsModal !== "function") break;
+            const approvalWrap = document.createElement("div");
+            approvalWrap.className = "chat-approval-wrap";
+
             const reviewBtn = document.createElement("button");
             reviewBtn.type = "button";
             reviewBtn.className = "btn btn-sm btn-secondary chat-approval-btn";
-            reviewBtn.textContent = `Pending approval #${approvalId} — Review in Approvals`;
-            reviewBtn.addEventListener("click", () => openApprovalsModal());
-            footerActions.appendChild(reviewBtn);
+            reviewBtn.dataset.approvalId = entry.id;
+            applyApprovalButtonState(
+              reviewBtn,
+              entry.id,
+              state.approvalStatus.get(entry.id)
+            );
+            reviewBtn.addEventListener("click", () => {
+              const currentStatus = String(
+                state.approvalStatus.get(entry.id)?.status || ""
+              ).toUpperCase();
+              const isFinished =
+                currentStatus === "EXECUTED" ||
+                currentStatus === "FAILED" ||
+                currentStatus === "REJECTED";
+              openApprovalsModal({ filter: isFinished ? "ALL" : "PENDING" });
+            });
+            approvalWrap.appendChild(reviewBtn);
+
+            if (entry.fallback) {
+              const note = document.createElement("span");
+              note.className = "chat-approval-fallback-note";
+              note.textContent = "Auto-queued by Tether (model did not call the tool)";
+              approvalWrap.appendChild(note);
+            }
+
+            footerActions.appendChild(approvalWrap);
           }
 
           if (preset && typeof openActionModalWithPreset === "function") {
@@ -462,6 +600,89 @@ export function createChatController({
     }
   }
 
+  function updateApprovalButtons(approvalId) {
+    const key = normalizeApprovalId(approvalId);
+    if (key === null || !el.messagesList) return;
+    const info = state.approvalStatus.get(key);
+    const buttons = el.messagesList.querySelectorAll(".chat-approval-btn");
+    for (const btn of buttons) {
+      if (btn.dataset.approvalId === key) {
+        applyApprovalButtonState(btn, key, info);
+      }
+    }
+  }
+
+  function hasAnyPendingApprovalMessages() {
+    return state.messages.some(
+      (msg) => getPendingApprovalEntries(msg?.tool_calls).length > 0
+    );
+  }
+
+  async function seedApprovalStatuses() {
+    if (!hasAnyPendingApprovalMessages()) return;
+    try {
+      const data = await apiRequest("/api/approvals?limit=200");
+      const list = Array.isArray(data?.approvals) ? data.approvals : [];
+      for (const approval of list) {
+        const key = normalizeApprovalId(approval?.id);
+        if (key === null) continue;
+        state.approvalStatus.set(key, {
+          status: approval.status,
+          returncode: approval.returncode,
+        });
+        updateApprovalButtons(key);
+      }
+    } catch {
+      // Silently ignore errors; live WS events will still update buttons.
+    }
+  }
+
+  function handleApprovalEvent(payload) {
+    const approval = payload?.approval;
+    const key = normalizeApprovalId(approval?.id);
+    if (key === null) return;
+    state.approvalStatus.set(key, {
+      status: approval.status,
+      returncode: approval.returncode,
+    });
+    updateApprovalButtons(key);
+  }
+
+  function isNearBottom(container) {
+    if (!container) return false;
+    const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
+    return distance <= NEAR_BOTTOM_THRESHOLD_PX;
+  }
+
+  function handleChatMessageAdded(message) {
+    if (!message || typeof message !== "object" || message.id === undefined || message.id === null) {
+      return;
+    }
+    // Wait until initial history is loaded so a single live event doesn't mask older messages.
+    if (!state.messagesLoaded) {
+      return;
+    }
+    const idStr = String(message.id);
+    if (state.messages.some((existing) => String(existing?.id) === idStr)) {
+      return;
+    }
+    const shouldScroll = isNearBottom(el.messagesList);
+    state.messages.push(message);
+
+    // Avoid wiping out the empty state banner if this is the first message.
+    if (state.pinnedOnly && !message.is_pinned) {
+      return;
+    }
+    if (state.messages.length === 1 || el.messagesList.querySelector(".chat-empty")) {
+      renderMessages({ scrollToBottom: true });
+      return;
+    }
+    el.messagesList.appendChild(buildMessageCard(message));
+    if (shouldScroll) {
+      el.messagesList.scrollTop = el.messagesList.scrollHeight;
+    }
+  }
+
   async function loadMessages({ scrollToBottom = true } = {}) {
     try {
       const data = await apiRequest("/api/chat/messages");
@@ -470,6 +691,7 @@ export function createChatController({
       state.maxPinned = Number(data?.max_pinned ?? DEFAULT_MAX_PINNED);
       state.messagesLoaded = true;
       renderMessages({ scrollToBottom });
+      await seedApprovalStatuses();
     } catch (err) {
       showToast(`Failed to load chat history: ${err.message}`, "error");
     }
@@ -794,6 +1016,7 @@ export function createChatController({
   async function init() {
     bindEvents();
     await refreshStatus({ silent: true });
+    await seedApprovalStatuses();
     // Poll quietly without probe=true so Ollama is never spammed in the background.
     state.pollTimer = window.setInterval(() => refreshStatus({ silent: true }), LLM_STATUS_POLL_MS);
   }
@@ -809,6 +1032,8 @@ export function createChatController({
     init,
     refreshStatus,
     loadMessages,
+    handleApprovalEvent,
+    handleChatMessageAdded,
     openDrawer: () => setDrawerOpen(true),
     closeDrawer: () => setDrawerOpen(false),
     toggleDrawer,

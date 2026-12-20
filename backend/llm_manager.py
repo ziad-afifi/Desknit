@@ -39,6 +39,45 @@ _TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL 
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
 _UNIT_MULTIPLIERS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0}
 
+_LAYER2_TOOL_NAMES = frozenset({"propose_shell_command", "delete_path", "run_root_helper"})
+_IMPERATIVE_ACTION_RE = re.compile(
+    r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:run|execute|delete|remove|rm)\b",
+    re.IGNORECASE,
+)
+_FALSE_QUEUE_CLAIM_RE = re.compile(
+    r"\b(?:queued|approval|approve|pending)\b",
+    re.IGNORECASE,
+)
+_REFUSAL_RE = re.compile(
+    r"\b(?:can't|cannot|unable|don't\s+have\s+access|as\s+an\s+ai|not\s+able)\b",
+    re.IGNORECASE,
+)
+_FALLBACK_DELETE_RE = re.compile(
+    r"^(?:please\s+)?(?:delete|remove|rm)\s+(?:the\s+)?(?:file\s+|folder\s+|directory\s+|dir\s+)?(?P<path>[^\s-][^\s]*)\s*$",
+    re.IGNORECASE,
+)
+_FALLBACK_RUN_RE = re.compile(
+    r"^(?:please\s+)?(?:run|execute)\s+(?P<command>.+?)\s+in\s+(?P<cwd>\S+)\s*$",
+    re.IGNORECASE,
+)
+_LAYER2_RECOVERY_NUDGE = (
+    "You did not call any tool, so nothing was queued. "
+    "If the user asked to run a command, call propose_shell_command now. "
+    "If they asked to delete a file or folder, call delete_path now. "
+    "Reply only with the tool call."
+)
+_AUTO_QUEUE_REASON = "Explicit user request (auto-queued: model did not call the tool)"
+_NO_QUEUE_NOTE = (
+    "\n\n(Note: nothing was actually queued — please rephrase, "
+    'e.g. "delete ~/path/file" or "run <command> in <dir>".)'
+)
+_REQUESTER_MAP = {
+    "ui": "User",
+    "local_agent": "Local Agent",
+    "remote_agent": "Remote Agent",
+    "agent": "Local Agent",
+}
+
 TETHER_SYSTEM_PROMPT = """\
 You are Tether Worker, a concise, strictly controlled local device assistant \
 running inside the Tether desktop app.
@@ -160,6 +199,62 @@ def parse_keep_alive_seconds(keep_alive: str | int | float) -> float:
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _looks_like_missed_layer2(user_msg: str, assistant_text: str) -> bool:
+    """Detect when a model claimed queueing or refused an imperative action without a tool call."""
+    if not _IMPERATIVE_ACTION_RE.search(user_msg):
+        return False
+    return bool(
+        _FALSE_QUEUE_CLAIM_RE.search(assistant_text) or _REFUSAL_RE.search(assistant_text)
+    )
+
+
+def _strip_wrapping_quotes(token: str) -> str:
+    """Strip a single matching pair of surrounding quotes or backticks."""
+    cleaned = token.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {"'", '"', "`"}:
+        return cleaned[1:-1].strip()
+    return cleaned
+
+
+def _parse_deterministic_layer2_fallback(user_msg: str) -> tuple[str, dict[str, Any]] | None:
+    """Parse an unambiguous delete or run-in-dir request for deterministic approval queueing."""
+    stripped = user_msg.strip()
+    delete_match = _FALLBACK_DELETE_RE.match(stripped)
+    if delete_match:
+        raw_path = delete_match.group("path").rstrip(".!?")
+        path = _strip_wrapping_quotes(raw_path).rstrip(".!?")
+        # Reject empty strings or flag-like tokens (e.g., "-rf" inside quotes).
+        if not path or path.startswith("-"):
+            return None
+        return "delete_path", {"path": path, "reason": _AUTO_QUEUE_REASON}
+
+    run_match = _FALLBACK_RUN_RE.match(stripped)
+    if run_match:
+        command = _strip_wrapping_quotes(run_match.group("command"))
+        raw_cwd = run_match.group("cwd").rstrip(".!?")
+        cwd = _strip_wrapping_quotes(raw_cwd).rstrip(".!?")
+        if not command or not cwd:
+            return None
+        return "propose_shell_command", {
+            "command": command,
+            "cwd": cwd,
+            "reason": _AUTO_QUEUE_REASON,
+        }
+    return None
+
+
+def _has_layer2_trace(traces: list[dict[str, Any]]) -> bool:
+    return any(trace.get("name") in _LAYER2_TOOL_NAMES for trace in traces)
+
+
+def _summarize_traces(traces: list[dict[str, Any]]) -> str:
+    summary_parts = [
+        f"{trace['name']} ({'ok' if trace['ok'] else 'error'})"
+        for trace in traces
+    ]
+    return "Executed tools: " + ", ".join(summary_parts) + "."
 
 
 def _build_system_prompt(settings: dict[str, Any]) -> str:
@@ -773,8 +868,76 @@ class LLMManager:
         messages.append({"role": "user", "content": user_message})
         return messages
 
+    async def _execute_response_tool_calls(
+        self,
+        response: LLMResponse,
+        messages: list[dict[str, Any]],
+        traces: list[dict[str, Any]],
+        *,
+        requester: str,
+    ) -> None:
+        """Append assistant tool calls, execute each call, and append serialized tool results."""
+        assistant_tool_calls: list[dict[str, Any]] = []
+        for tc in response.tool_calls:
+            extra = tc.get("extra")
+            extra_dict = extra if isinstance(extra, dict) else {}
+            # Replay provider metadata (e.g., extra_content/thought_signature) in-flight
+            # without allowing it to overwrite core OpenAI tool-call fields.
+            assistant_tool_calls.append(
+                {
+                    **{
+                        k: v
+                        for k, v in extra_dict.items()
+                        if k not in {"id", "type", "function"}
+                    },
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {
+                        "name": tc["name"],
+                        "arguments": json.dumps(tc["arguments"]),
+                    },
+                }
+            )
+        safe_extra_message_fields = {
+            k: v
+            for k, v in response.extra_message_fields.items()
+            if k not in {"role", "content", "tool_calls"}
+        }
+        messages.append(
+            {
+                **safe_extra_message_fields,
+                "role": "assistant",
+                "content": response.content or "",
+                "tool_calls": assistant_tool_calls,
+            }
+        )
+        for tc in response.tool_calls:
+            tool_res = await self.tool_registry.execute(
+                tc["name"],
+                tc["arguments"],
+                requester=requester,
+            )
+            traces.append(
+                {
+                    "id": tc["id"],
+                    "name": tc["name"],
+                    "arguments": tc["arguments"],
+                    "ok": tool_res["ok"],
+                    "result": tool_res.get("result"),
+                    "error": tool_res.get("error"),
+                }
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "name": tc["name"],
+                    "content": json.dumps(tool_res),
+                }
+            )
+
     async def chat(self, user_message: str, *, caller: str = "ui") -> dict[str, Any]:
-        """Execute a gated chat turn with a bounded Layer-1 tool-calling loop."""
+        """Execute a gated chat turn with a bounded tool-calling loop."""
         if not isinstance(user_message, str) or not user_message.strip():
             raise ValueError("user_message must be a non-empty string")
         clean_user_message = user_message.strip()
@@ -803,6 +966,7 @@ class LLMManager:
         messages = self.build_context_messages(clean_user_message, settings=settings)
         tools = self.tool_registry.get_openai_tool_schemas()
         temperature = float(settings["ollama_temperature"])
+        requester = _REQUESTER_MAP.get(caller, "User")
         traces: list[dict[str, Any]] = []
         assistant_text = ""
 
@@ -820,81 +984,85 @@ class LLMManager:
                 assistant_text = response.content.strip()
                 break
 
-            assistant_tool_calls: list[dict[str, Any]] = []
-            for tc in response.tool_calls:
-                extra = tc.get("extra")
-                extra_dict = extra if isinstance(extra, dict) else {}
-                # Replay provider metadata (e.g., extra_content/thought_signature) in-flight
-                # without allowing it to overwrite core OpenAI tool-call fields.
-                assistant_tool_calls.append(
-                    {
-                        **{
-                            k: v
-                            for k, v in extra_dict.items()
-                            if k not in {"id", "type", "function"}
-                        },
-                        "id": tc["id"],
-                        "type": "function",
-                        "function": {
-                            "name": tc["name"],
-                            "arguments": json.dumps(tc["arguments"]),
-                        },
-                    }
-                )
-            safe_extra_message_fields = {
-                k: v
-                for k, v in response.extra_message_fields.items()
-                if k not in {"role", "content", "tool_calls"}
-            }
-            messages.append(
-                {
-                    **safe_extra_message_fields,
-                    "role": "assistant",
-                    "content": response.content or "",
-                    "tool_calls": assistant_tool_calls,
-                }
+            await self._execute_response_tool_calls(
+                response,
+                messages,
+                traces,
+                requester=requester,
             )
-            requester_map = {
-                "ui": "User",
-                "local_agent": "Local Agent",
-                "remote_agent": "Remote Agent",
-                "agent": "Local Agent",
-            }
-            requester = requester_map.get(caller, "User")
-            for tc in response.tool_calls:
-                tool_res = await self.tool_registry.execute(
-                    tc["name"],
-                    tc["arguments"],
+
+        # Small local models sometimes claim an action is queued or refuse without emitting
+        # a tool call. Retry once with an explicit nudge (never persisted to chat history),
+        # then fall back to strict deterministic parsing of the original user message.
+        if not _has_layer2_trace(traces) and _looks_like_missed_layer2(
+            clean_user_message, assistant_text
+        ):
+            messages.append({"role": "assistant", "content": assistant_text})
+            messages.append({"role": "user", "content": _LAYER2_RECOVERY_NUDGE})
+            retry_response = await provider.chat(
+                messages,
+                tools,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            if settings["provider_mode"] == "ollama":
+                self._mark_ollama_active()
+
+            if retry_response.tool_calls:
+                await self._execute_response_tool_calls(
+                    retry_response,
+                    messages,
+                    traces,
                     requester=requester,
                 )
-                traces.append(
-                    {
-                        "id": tc["id"],
-                        "name": tc["name"],
-                        "arguments": tc["arguments"],
-                        "ok": tool_res["ok"],
-                        "result": tool_res.get("result"),
-                        "error": tool_res.get("error"),
-                    }
+                followup_response = await provider.chat(
+                    messages,
+                    tools,
+                    temperature=temperature,
+                    num_ctx=num_ctx,
                 )
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "name": tc["name"],
-                        "content": json.dumps(tool_res),
-                    }
-                )
+                if settings["provider_mode"] == "ollama":
+                    self._mark_ollama_active()
+                assistant_text = followup_response.content.strip() or _summarize_traces(traces)
+
+            if not _has_layer2_trace(traces):
+                parsed = _parse_deterministic_layer2_fallback(clean_user_message)
+                if parsed is not None:
+                    fb_tool_name, fb_args = parsed
+                    tool_res = await self.tool_registry.execute(
+                        fb_tool_name,
+                        fb_args,
+                        requester=requester,
+                    )
+                    traces.append(
+                        {
+                            "id": "fallback-0",
+                            "name": fb_tool_name,
+                            "arguments": fb_args,
+                            "ok": tool_res["ok"],
+                            "result": tool_res.get("result"),
+                            "error": tool_res.get("error"),
+                            "fallback": True,
+                        }
+                    )
+                    if tool_res["ok"]:
+                        result_obj = tool_res.get("result") or {}
+                        approval_id = result_obj.get("approval_id")
+                        approval_row = result_obj.get("approval") or {}
+                        summary = str(approval_row.get("summary") or fb_tool_name)
+                        assistant_text = (
+                            f"Queued for approval #{approval_id}: {summary}. "
+                            "Review it in Approvals — nothing has run yet."
+                        )
+                    else:
+                        assistant_text = (
+                            f"Could not queue that request: {tool_res.get('error')}"
+                        )
+                elif _FALSE_QUEUE_CLAIM_RE.search(assistant_text):
+                    assistant_text = f"{assistant_text}{_NO_QUEUE_NOTE}"
 
         if not assistant_text:
-            if traces:
-                summary_parts = [
-                    f"{trace['name']} ({'ok' if trace['ok'] else 'error'})"
-                    for trace in traces
-                ]
-                assistant_text = "Executed tools: " + ", ".join(summary_parts) + "."
-            else:
-                assistant_text = ""
+            assistant_text = _summarize_traces(traces) if traces else ""
 
         user_msg = self.db.add_chat_message("user", clean_user_message)
         assistant_msg = self.db.add_chat_message(

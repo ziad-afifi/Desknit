@@ -3,6 +3,8 @@
  * Strictly builds dynamic DOM via createElement/textContent with zero unsafe HTML sinks.
  */
 
+import { copyText } from "/js/clipboard.js";
+
 const DEFAULT_SHORT_NAME_MAX = 40;
 
 function formatTimestamp(isoString) {
@@ -30,6 +32,33 @@ function createBadge(text, className) {
   badge.className = className;
   badge.textContent = text;
   return badge;
+}
+
+function formatApprovalOutputForCopy(approval) {
+  const args = approval.arguments || {};
+  const summary = String(
+    approval.summary ||
+      (approval.tool_name === "propose_shell_command" ? args.command : "") ||
+      approval.tool_name ||
+      ""
+  );
+  const cwdValue = approval.cwd || args.cwd || "";
+  const status = String(approval.status || "PENDING").toUpperCase();
+  const hasRc = approval.returncode !== null && approval.returncode !== undefined;
+  const statusLine = hasRc ? `status: ${status} (exit ${approval.returncode})` : `status: ${status}`;
+
+  const lines = [`$ ${summary}`];
+  if (cwdValue) {
+    lines.push(`cwd: ${cwdValue}`);
+  }
+  lines.push(statusLine);
+  lines.push("--- stdout ---");
+  lines.push(String(approval.output || ""));
+  if (approval.error) {
+    lines.push("--- stderr ---");
+    lines.push(String(approval.error));
+  }
+  return lines.join("\n");
 }
 
 export function createApprovalsController({
@@ -199,9 +228,11 @@ export function createApprovalsController({
 
     const args = approval.arguments || {};
     const cwdValue = approval.cwd || args.cwd || "";
+    const venvBinValue =
+      typeof args.venv_bin === "string" && args.venv_bin.trim() ? args.venv_bin.trim() : "";
     const reasonValue = approval.reason || args.reason || "";
 
-    if (cwdValue || reasonValue) {
+    if (cwdValue || venvBinValue || reasonValue) {
       const meta = document.createElement("div");
       meta.className = "approval-meta";
 
@@ -217,6 +248,20 @@ export function createApprovalsController({
         cwdRow.appendChild(key);
         cwdRow.appendChild(val);
         meta.appendChild(cwdRow);
+      }
+
+      if (venvBinValue) {
+        const venvRow = document.createElement("div");
+        venvRow.className = "approval-meta-row";
+        const key = document.createElement("span");
+        key.className = "approval-meta-key";
+        key.textContent = "venv:";
+        const val = document.createElement("span");
+        val.className = "approval-meta-val mono";
+        val.textContent = venvBinValue;
+        venvRow.appendChild(key);
+        venvRow.appendChild(val);
+        meta.appendChild(venvRow);
       }
 
       if (reasonValue) {
@@ -245,6 +290,23 @@ export function createApprovalsController({
 
     const actions = document.createElement("div");
     actions.className = "approval-actions";
+
+    const hasOutput = Boolean(approval.output || approval.error);
+    if (hasOutput) {
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn btn-sm btn-secondary";
+      copyBtn.textContent = "Copy output";
+      copyBtn.addEventListener("click", async () => {
+        const ok = await copyText(formatApprovalOutputForCopy(approval));
+        if (ok) {
+          showToast("Output copied", "success");
+        } else {
+          showToast("Copy failed — select the text manually", "error");
+        }
+      });
+      actions.appendChild(copyBtn);
+    }
 
     if (status === "PENDING") {
       const isExecuting = state.executingIds.has(approval.id);
@@ -429,7 +491,10 @@ export function createApprovalsController({
     loadApprovals({ silent: true });
   }
 
-  function openApprovalsModal() {
+  function openApprovalsModal(options = {}) {
+    if (options && (options.filter === "PENDING" || options.filter === "ALL")) {
+      state.filter = options.filter;
+    }
     state.modalOpen = true;
     updateFilterTabs();
     openModal(el.modal);
@@ -443,7 +508,7 @@ export function createApprovalsController({
 
   function bindEvents() {
     if (el.btnOpen) {
-      el.btnOpen.addEventListener("click", openApprovalsModal);
+      el.btnOpen.addEventListener("click", () => openApprovalsModal());
     }
     if (el.btnFilterPending) {
       el.btnFilterPending.addEventListener("click", () => {

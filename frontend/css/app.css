@@ -1751,6 +1751,110 @@ input[type="checkbox"] {
   border-color: rgba(245, 158, 11, 0.7);
 }
 
+.chat-approval-btn.is-executed {
+  border-color: rgba(16, 185, 129, 0.5);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.chat-approval-btn.is-executed:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(16, 185, 129, 0.7);
+}
+
+.chat-approval-btn.is-failed {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+}
+
+.chat-approval-btn.is-failed:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.25);
+  border-color: rgba(239, 68, 68, 0.7);
+}
+
+.chat-approval-btn.is-rejected {
+  border-color: rgba(100, 116, 139, 0.45);
+  background: rgba(100, 116, 139, 0.14);
+  color: #94a3b8;
+}
+
+.chat-approval-btn.is-rejected:hover:not(:disabled) {
+  background: rgba(100, 116, 139, 0.24);
+  border-color: rgba(100, 116, 139, 0.65);
+}
+
+.chat-approval-btn.is-running {
+  border-color: rgba(59, 130, 246, 0.5);
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+}
+
+.chat-approval-btn.is-running:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(59, 130, 246, 0.7);
+}
+
+.chat-approval-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.chat-approval-fallback-note {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+/* Approval Result Messages in Chat */
+.chat-msg-approval-result {
+  border-left: 3px solid var(--status-stopped);
+}
+
+.chat-msg-approval-result.is-executed {
+  border-left-color: var(--status-running);
+}
+
+.chat-msg-approval-result.is-failed {
+  border-left-color: var(--status-error);
+}
+
+.chat-msg-approval-result.is-rejected {
+  border-left-color: var(--status-stopped);
+}
+
+.chat-result-pre {
+  margin: 0;
+  padding: 7px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-terminal);
+  color: #d6dde7;
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Re-enable text selection on content areas (PyWebView defaults to user-select: none on body) */
+.approval-output-pre,
+.approval-target,
+.approval-meta-val,
+.chat-msg-body,
+.chat-result-pre,
+.chat-tool-pre,
+.log-viewport,
+.log-line,
+.log-text,
+.toast {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
 /* Toasts */
 .toast-container {
   position: fixed;

@@ -265,10 +265,14 @@ function connectStatusWs() {
       refreshLogHeader();
     } else if (payload.type === "approval_created") {
       if (approvalsController) approvalsController.handleEvent(payload);
+      if (chatController) chatController.handleApprovalEvent(payload);
       const summary = payload.approval?.summary || `#${payload.approval?.id ?? ""}`;
       showToast(`New approval required: ${summary}`, "info");
     } else if (payload.type === "approval_updated") {
       if (approvalsController) approvalsController.handleEvent(payload);
+      if (chatController) chatController.handleApprovalEvent(payload);
+    } else if (payload.type === "chat_message_added") {
+      if (chatController) chatController.handleChatMessageAdded(payload.message);
     }
   };
 
@@ -1278,7 +1282,7 @@ async function init() {
     hasNativeFolderPicker,
     onActionsChanged: () => loadSections(),
     openActionModalWithPreset,
-    openApprovalsModal: () => approvalsController.openApprovalsModal(),
+    openApprovalsModal: (options) => approvalsController.openApprovalsModal(options),
   });
   await chatController.init();
 

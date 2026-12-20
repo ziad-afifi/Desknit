@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 import re
 import shutil
 from collections.abc import Callable
@@ -22,6 +24,14 @@ from backend.os_adapters import OSAdapter
 from backend.tools.safe_tools import SafeToolExecutor
 
 _ROOT_HELPER_TIMEOUT_SEC = 15.0
+_APPROVAL_RESULT_MAX_CHARS = 4000
+_APPROVAL_RESULT_TAIL_LINES = 20
+
+_logger = logging.getLogger(__name__)
+
+_VENV_DIR_NAMES = (".venv", "venv")
+_VENV_BIN_DIR_NAMES = ("bin", "Scripts")
+_VENV_PYTHON_NAMES = ("python", "python.exe", "python3")
 
 _SUDO_PREFIX_RE = re.compile(r"^\s*sudo\s+", re.IGNORECASE)
 
@@ -81,6 +91,88 @@ def _truncate_output(text: str) -> str:
     return text[:APPROVAL_MAX_OUTPUT_CHARS]
 
 
+def _tail_non_empty_lines(text: str, max_lines: int = _APPROVAL_RESULT_TAIL_LINES) -> list[str]:
+    """Return the last `max_lines` lines after trimming trailing blank lines."""
+    if not text:
+        return []
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines[-max_lines:]
+
+
+def _format_approval_result_content(approval: dict[str, Any]) -> str:
+    """Format a finalized approval outcome as plain text for chat and LLM rolling context."""
+    approval_id = approval["id"]
+    tool_name = approval["tool_name"]
+    status = approval["status"]
+    summary = str(approval.get("summary") or "")
+    cwd = str(approval.get("cwd") or "").strip()
+    returncode = approval.get("returncode")
+
+    if status == "REJECTED":
+        header_lines = [
+            f"Approval #{approval_id} ({tool_name}) REJECTED by user — not executed.",
+            f"Target: {summary}",
+        ]
+        return "\n".join(header_lines)
+
+    exit_part = f" exit {returncode}" if returncode is not None else ""
+    header_lines = [
+        f"Approval #{approval_id} ({tool_name}) {status}{exit_part}",
+        f"Target: {summary}",
+    ]
+    if cwd:
+        header_lines.append(f"cwd: {cwd}")
+    header = "\n".join(header_lines)
+
+    stdout_tail = _tail_non_empty_lines(str(approval.get("output") or ""))
+    stderr_tail = _tail_non_empty_lines(str(approval.get("error") or ""))
+    if not stdout_tail and not stderr_tail:
+        return header
+
+    body_parts: list[str] = []
+    if stdout_tail:
+        body_parts.append("\n".join(stdout_tail))
+    if stderr_tail:
+        body_parts.append("[stderr]\n" + "\n".join(stderr_tail))
+    output_marker = f"--- output (last {_APPROVAL_RESULT_TAIL_LINES} lines) ---"
+    body = "\n".join(body_parts)
+    full = f"{header}\n{output_marker}\n{body}"
+    if len(full) <= _APPROVAL_RESULT_MAX_CHARS:
+        return full
+
+    # Preserve the header and marker; truncate from the start of the output body.
+    prefix = f"{header}\n{output_marker}\n...[truncated]\n"
+    remaining = max(0, _APPROVAL_RESULT_MAX_CHARS - len(prefix))
+    if remaining == 0:
+        return header[:_APPROVAL_RESULT_MAX_CHARS]
+    return prefix + body[-remaining:]
+
+
+def _detect_project_venv_bin(cwd: Path) -> Path | None:
+    """Locate a project-local virtualenv bin/Scripts directory inside `cwd`.
+
+    Rejects symlinked venv directories that resolve outside `cwd` so an untrusted
+    repository cannot redirect approved commands to an arbitrary external binary path.
+    """
+    cwd_resolved = cwd.resolve()
+    for venv_name in _VENV_DIR_NAMES:
+        venv_dir = cwd / venv_name
+        for bin_name in _VENV_BIN_DIR_NAMES:
+            candidate = venv_dir / bin_name
+            try:
+                resolved = candidate.resolve()
+                resolved.relative_to(cwd_resolved)
+            except (OSError, ValueError):
+                continue
+            if not resolved.is_dir():
+                continue
+            if any((resolved / py_name).is_file() for py_name in _VENV_PYTHON_NAMES):
+                return resolved
+    return None
+
+
 def _pending_response(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "status": "pending_approval",
@@ -110,19 +202,61 @@ class ApprovalQueue:
         self.exec_timeout = float(exec_timeout)
         self._on_event = on_event
 
-    def _emit(self, event_type: str, approval: dict[str, Any]) -> None:
+    def _emit_raw(self, payload: dict[str, Any]) -> None:
         if self._on_event is None:
             return
-        payload = {
-            "type": event_type,
-            "approval": approval,
-            "pending_count": self.db.count_pending_approvals(),
-        }
         try:
             self._on_event(payload)
         except Exception:
             # Event listener failures must never break queueing or execution state.
             return
+
+    def _emit(self, event_type: str, approval: dict[str, Any]) -> None:
+        payload = {
+            "type": event_type,
+            "approval": approval,
+            "pending_count": self.db.count_pending_approvals(),
+        }
+        self._emit_raw(payload)
+
+    def _post_approval_result_to_chat(self, approval: dict[str, Any]) -> None:
+        """Persist one summary chat message for a finalized approval and broadcast it."""
+        approval_id = approval["id"]
+        status = approval["status"]
+        tool_name = approval["tool_name"]
+        summary = str(approval.get("summary") or "")
+        rc = None if status == "REJECTED" else approval.get("returncode")
+        content = _format_approval_result_content(approval)
+        tool_calls = [
+            {
+                "id": f"approval-{approval_id}",
+                "name": "approval_result",
+                "arguments": {"approval_id": approval_id},
+                "ok": status == "EXECUTED",
+                "result": {
+                    "approval_id": approval_id,
+                    "status": status,
+                    "returncode": rc,
+                    "tool_name": tool_name,
+                    "summary": summary,
+                },
+                "error": None,
+            }
+        ]
+        try:
+            msg = self.db.add_chat_message(
+                role="assistant",
+                content=content,
+                tool_calls=tool_calls,
+                tool_name="approval_result",
+            )
+        except Exception:
+            # Chat-insert failures must never break approval state transitions.
+            _logger.exception(
+                "Failed to post approval #%s result into chat history", approval_id
+            )
+            return
+        self._emit_raw({"type": "chat_message_added", "message": msg})
 
     def _assert_not_workspace_root(self, target: Path) -> None:
         home_resolved = Path.home().resolve()
@@ -197,14 +331,19 @@ class ApprovalQueue:
 
         risk = classify_shell_risk(clean_cmd, effective_sudo)
         clean_reason = reason if isinstance(reason, str) else str(reason)
+        arguments: dict[str, Any] = {
+            "command": clean_cmd,
+            "cwd": str(cwd_path),
+            "reason": clean_reason,
+            "requires_sudo": effective_sudo,
+        }
+        if not effective_sudo:
+            venv_bin = _detect_project_venv_bin(cwd_path)
+            if venv_bin is not None:
+                arguments["venv_bin"] = str(venv_bin)
         row = self.db.create_approval_request(
             tool_name="propose_shell_command",
-            arguments={
-                "command": clean_cmd,
-                "cwd": str(cwd_path),
-                "reason": clean_reason,
-                "requires_sudo": effective_sudo,
-            },
+            arguments=arguments,
             summary=clean_cmd,
             reason=clean_reason,
             cwd=str(cwd_path),
@@ -322,6 +461,7 @@ class ApprovalQueue:
                 f"Approval request {approval_id} is not in PENDING state"
             )
         self._emit("approval_updated", updated)
+        self._post_approval_result_to_chat(updated)
         return updated
 
     async def approve_and_execute(self, approval_id: int) -> dict[str, Any]:
@@ -381,6 +521,7 @@ class ApprovalQueue:
                 f"Approval request {approval_id} could not be finalized from APPROVED state"
             )
         self._emit("approval_updated", finalized)
+        self._post_approval_result_to_chat(finalized)
         return finalized
 
     async def _execute_delete_path(
@@ -422,7 +563,16 @@ class ApprovalQueue:
             )
             return ("EXECUTED" if rc == 0 else "FAILED"), rc, out, err
 
-        proc = await self.os_adapter.spawn_process(command, cwd_path)
+        # Re-detect the project venv at execution time; never trust the stored arg.
+        venv_bin = _detect_project_venv_bin(cwd_path)
+        if venv_bin is not None:
+            env = {
+                "PATH": f"{venv_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "VIRTUAL_ENV": str(venv_bin.parent),
+            }
+            proc = await self.os_adapter.spawn_process(command, cwd_path, env=env)
+        else:
+            proc = await self.os_adapter.spawn_process(command, cwd_path)
         try:
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 proc.communicate(),
