@@ -14,10 +14,13 @@ import pytest
 from backend.db import Database
 from backend.llm_manager import (
     _LAYER2_RECOVERY_NUDGE,
+    _NO_TOOL_RAN_NOTE,
     LLMManager,
     LLMResponse,
+    _extract_fallback_tool_calls,
     _looks_like_missed_layer2,
     _parse_deterministic_layer2_fallback,
+    _summarize_traces,
 )
 from backend.os_adapters import get_os_adapter
 from backend.process_manager import ProcessManager
@@ -485,3 +488,106 @@ def test_chat_send_broadcasts_user_and_assistant_messages(
         assert chat_events[0]["message"]["role"] == "user"
         assert chat_events[1]["message"]["id"] == body["assistant_message"]["id"]
         assert chat_events[1]["message"]["role"] == "assistant"
+
+
+# --- Small-LLM tool-call parsing & anti-hallucination fixes ---
+
+
+def test_extract_fallback_tool_calls_with_prose_and_fenced_blocks() -> None:
+    allowed = {"delete_path", "propose_shell_command"}
+
+    prose_with_json = (
+        "To delete the file, I'll need to queue for manual user approval.\n\n"
+        "```json\n"
+        '{"name": "delete_path", "arguments": {"path": "/tmp/x", "reason": "test"}}\n'
+        "```"
+    )
+    calls = _extract_fallback_tool_calls(prose_with_json, allowed)
+    assert calls == [
+        {
+            "id": "call_0",
+            "name": "delete_path",
+            "arguments": {"path": "/tmp/x", "reason": "test"},
+        }
+    ]
+
+    prose_with_bash = "Here is a command you can run manually:\n\n```bash\nls -la\n```"
+    assert _extract_fallback_tool_calls(prose_with_bash, allowed) == []
+
+    prose_with_non_tool_json = 'Example config:\n\n```json\n{"host": "localhost"}\n```'
+    assert _extract_fallback_tool_calls(prose_with_non_tool_json, allowed) == []
+
+
+def test_build_context_messages_reframes_approval_result_as_user_notice(
+    tmp_path: Path,
+) -> None:
+    _workspace, db, _queue, _registry, llm = _make_harness(tmp_path)
+
+    db.add_chat_message("assistant", "Normal assistant reply.")
+    db.add_chat_message(
+        "assistant",
+        "Approval #9 (propose_shell_command) EXECUTED exit 0",
+        tool_name="approval_result",
+    )
+
+    pinned = db.add_chat_message(
+        "assistant",
+        "Approval #4 (delete_path) REJECTED by user — not executed.",
+        tool_name="approval_result",
+    )
+    db.pin_chat_message(pinned["id"])
+
+    messages = llm.build_context_messages("Next question")
+    # Skip system prompt (index 0) and trailing user message (-1).
+    history = messages[1:-1]
+
+    normal = [m for m in history if m["content"] == "Normal assistant reply."]
+    assert normal == [{"role": "assistant", "content": "Normal assistant reply."}]
+
+    approval_msgs = [
+        m for m in history if "Approval #" in m["content"]
+    ]
+    assert len(approval_msgs) == 2
+    for msg in approval_msgs:
+        assert msg["role"] == "user"
+        assert msg["content"].startswith("[System notice — user decision on approval]\n")
+
+
+def test_summarize_traces_formats_pending_approval_truthfully() -> None:
+    pending_traces = [
+        {
+            "id": "call_0",
+            "name": "propose_shell_command",
+            "ok": True,
+            "result": {
+                "status": "pending_approval",
+                "approval_id": 12,
+                "approval": {"summary": "Run: pytest -q"},
+            },
+            "error": None,
+        }
+    ]
+    summary = _summarize_traces(pending_traces)
+    assert summary == (
+        "Queued for approval #12: Run: pytest -q. "
+        "Review it in Approvals — nothing has run yet."
+    )
+    assert "Executed tools:" not in summary
+
+
+async def test_chat_appends_warning_on_fake_execution_claim_without_tool_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _workspace, db, _queue, _registry, llm = _make_harness(tmp_path)
+
+    hallucinated = (
+        "Executed tools: delete_path (ok).\n"
+        "Approval #10 (delete_path) EXECUTED exit 0"
+    )
+    fake = _ScriptedProvider([LLMResponse(content=hallucinated)])
+    monkeypatch.setattr(llm, "_build_ollama_provider", lambda _settings: fake)
+
+    result = await llm.chat("status check")
+    assert result["tool_traces"] == []
+    assert result["assistant_message"]["content"] == f"{hallucinated}{_NO_TOOL_RAN_NOTE}"
+    assert db.list_approval_requests() == []

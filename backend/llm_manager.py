@@ -37,6 +37,7 @@ _EXTERNAL_API_KEY_SECRET = "external_api_key"
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*$", re.IGNORECASE)
 _TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
+_FENCED_BLOCK_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 _UNIT_MULTIPLIERS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0}
 
 _LAYER2_TOOL_NAMES = frozenset({"propose_shell_command", "delete_path", "run_root_helper"})
@@ -78,6 +79,13 @@ _AUTO_QUEUE_REASON = "Explicit user request (auto-queued: model did not call the
 _NO_QUEUE_NOTE = (
     "\n\n(Note: nothing was actually queued — please rephrase, "
     'e.g. "delete ~/path/file" or "run <command> in <dir>".)'
+)
+_FAKE_EXEC_CLAIM_RE = re.compile(
+    r"(?:Executed\s+tools:|Approval\s+#\d+\s*\([^)]+\)\s*(?:EXECUTED|FAILED|REJECTED))",
+    re.IGNORECASE,
+)
+_NO_TOOL_RAN_NOTE = (
+    "\n\n(Note: no tool actually ran and no approval request was created on this turn.)"
 )
 _REQUESTER_MAP = {
     "ui": "User",
@@ -281,7 +289,41 @@ def _has_layer2_trace(traces: list[dict[str, Any]]) -> bool:
     return any(trace.get("name") in _LAYER2_TOOL_NAMES for trace in traces)
 
 
+def _format_history_message(msg: dict[str, Any]) -> dict[str, Any]:
+    """Present approval outcomes as user-side notices so small models do not mimic them."""
+    if msg.get("tool_name") == "approval_result":
+        return {
+            "role": "user",
+            "content": f"[System notice — user decision on approval]\n{msg['content']}",
+        }
+    return {"role": msg["role"], "content": msg["content"]}
+
+
 def _summarize_traces(traces: list[dict[str, Any]]) -> str:
+    pending_lines: list[str] = []
+    for trace in traces:
+        result = trace.get("result")
+        if (
+            trace.get("ok")
+            and isinstance(result, dict)
+            and result.get("status") == "pending_approval"
+        ):
+            approval_id = result.get("approval_id")
+            approval_row = result.get("approval")
+            summary = (
+                str(approval_row.get("summary") or trace["name"])
+                if isinstance(approval_row, dict)
+                else str(trace["name"])
+            )
+            # Say "Queued for approval" instead of "Executed tools" so small models do not
+            # learn to fabricate execution summaries after Layer-2 queueing.
+            pending_lines.append(
+                f"Queued for approval #{approval_id}: {summary}. "
+                "Review it in Approvals — nothing has run yet."
+            )
+    if pending_lines:
+        return "\n".join(pending_lines)
+
     summary_parts = [
         f"{trace['name']} ({'ok' if trace['ok'] else 'error'})"
         for trace in traces
@@ -389,28 +431,75 @@ def _extract_fallback_tool_calls(
         return []
 
     tag_matches = _TOOL_CALL_TAG_RE.findall(stripped)
-    candidates = tag_matches if tag_matches else [stripped]
+    if tag_matches:
+        extracted: list[dict[str, Any]] = []
+        for raw_candidate in tag_matches:
+            candidate = raw_candidate.strip()
+            fence_match = _CODE_FENCE_RE.match(candidate)
+            if fence_match:
+                candidate = fence_match.group(1).strip()
+            if not (candidate.startswith("{") or candidate.startswith("[")):
+                return []
+            try:
+                parsed = json.loads(candidate)
+            except json.JSONDecodeError:
+                return []
+            items = parsed if isinstance(parsed, list) else [parsed]
+            if not items:
+                return []
+            for item in items:
+                entry = _parse_fallback_call_object(item, allowed_tool_names, len(extracted))
+                if entry is None:
+                    return []
+                extracted.append(entry)
+        return extracted
 
-    extracted: list[dict[str, Any]] = []
-    for raw_candidate in candidates:
-        candidate = raw_candidate.strip()
-        fence_match = _CODE_FENCE_RE.match(candidate)
-        if fence_match:
-            candidate = fence_match.group(1).strip()
-        if not (candidate.startswith("{") or candidate.startswith("[")):
-            return []
+    # Small models often emit prose followed by a fenced ```json tool-call block;
+    # scan every fence independently so unrelated code snippets (e.g. bash) do not abort parsing.
+    fenced_extracted: list[dict[str, Any]] = []
+    for raw_block in _FENCED_BLOCK_RE.findall(stripped):
+        block = raw_block.strip()
+        if not (block.startswith("{") or block.startswith("[")):
+            continue
         try:
-            parsed = json.loads(candidate)
+            parsed = json.loads(block)
         except json.JSONDecodeError:
-            return []
+            continue
         items = parsed if isinstance(parsed, list) else [parsed]
         if not items:
-            return []
+            continue
+        block_calls: list[dict[str, Any]] = []
+        valid_block = True
         for item in items:
-            entry = _parse_fallback_call_object(item, allowed_tool_names, len(extracted))
+            entry = _parse_fallback_call_object(
+                item,
+                allowed_tool_names,
+                len(fenced_extracted) + len(block_calls),
+            )
             if entry is None:
-                return []
-            extracted.append(entry)
+                valid_block = False
+                break
+            block_calls.append(entry)
+        if valid_block:
+            fenced_extracted.extend(block_calls)
+    if fenced_extracted:
+        return fenced_extracted
+
+    if not (stripped.startswith("{") or stripped.startswith("[")):
+        return []
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return []
+    items = parsed if isinstance(parsed, list) else [parsed]
+    if not items:
+        return []
+    extracted = []
+    for item in items:
+        entry = _parse_fallback_call_object(item, allowed_tool_names, len(extracted))
+        if entry is None:
+            return []
+        extracted.append(entry)
     return extracted
 
 
@@ -901,13 +990,13 @@ class LLMManager:
         pinned = self.db.list_pinned_messages()
         pinned_ids = {msg["id"] for msg in pinned}
         for msg in pinned:
-            messages.append({"role": msg["role"], "content": msg["content"]})
+            messages.append(_format_history_message(msg))
 
         rolling = self.db.get_rolling_unpinned_messages(limit=ROLLING_CHAT_BUFFER_SIZE)
         for msg in rolling:
             if msg["id"] in pinned_ids:
                 continue
-            messages.append({"role": msg["role"], "content": msg["content"]})
+            messages.append(_format_history_message(msg))
 
         messages.append({"role": "user", "content": user_message})
         return messages
@@ -1112,6 +1201,14 @@ class LLMManager:
 
         if not assistant_text:
             assistant_text = _summarize_traces(traces) if traces else ""
+
+        # Guard against small models mimicking past execution/approval notices when no tool ran.
+        if (
+            not traces
+            and _FAKE_EXEC_CLAIM_RE.search(assistant_text)
+            and _NO_TOOL_RAN_NOTE.strip() not in assistant_text
+        ):
+            assistant_text = f"{assistant_text}{_NO_TOOL_RAN_NOTE}"
 
         user_msg = self.db.add_chat_message("user", clean_user_message)
         assistant_msg = self.db.add_chat_message(
