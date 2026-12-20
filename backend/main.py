@@ -20,17 +20,20 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, status
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from backend.api import routes_actions, routes_agent, routes_approvals, routes_chat
+from backend.api import routes_actions, routes_agent, routes_approvals, routes_chat, routes_network
 from backend.api.auth import LANAuthManager, TokenManager
 from backend.config import APP_NAME, FRONTEND_DIR, HOST, PORT, ROOT_HELPER_PATH, get_db_path
 from backend.db import Database
+from backend.lan_manager import LANManager
 from backend.llm_manager import LLMManager
+from backend.mcp_server import MCPHttpAuthMiddleware, build_embedded_mcp_server
 from backend.os_adapters import OSAdapter, get_os_adapter
 from backend.process_manager import ProcessManager
 from backend.secrets_store import SecretsStore
 from backend.tools.approval_queue import ApprovalQueue
 from backend.tools.registry import ToolRegistry
 from backend.tools.safe_tools import SafeToolExecutor
+from backend.tunnel_manager import TunnelManager
 
 _SERVER_READY_TIMEOUT_SEC = 10.0
 _SERVER_POLL_INTERVAL_SEC = 0.05
@@ -80,6 +83,7 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the Tether FastAPI application."""
     ui_dir = Path(frontend_dir) if frontend_dir is not None else FRONTEND_DIR
+    mcp_server_holder: dict[str, Any] = {}
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):
@@ -91,6 +95,8 @@ def create_app(
         token_manager = TokenManager(secrets_store)
         token_manager.ensure_tokens()
         lan_auth_manager = LANAuthManager(db, secrets_store)
+        lan_manager = LANManager(fastapi_app, lan_auth_manager)
+        tunnel_manager = TunnelManager(fastapi_app, db, adapter)
         tool_executor = SafeToolExecutor(
             db=db,
             process_manager=pm,
@@ -116,27 +122,44 @@ def create_app(
         # Prime psutil's non-blocking CPU delta counter so the first telemetry poll is accurate.
         psutil.cpu_percent(interval=None)
 
+        fastapi_app.state.frontend_dir = ui_dir
         fastapi_app.state.os_adapter = adapter
         fastapi_app.state.db = db
         fastapi_app.state.process_manager = pm
         fastapi_app.state.secrets_store = secrets_store
         fastapi_app.state.token_manager = token_manager
         fastapi_app.state.lan_auth_manager = lan_auth_manager
+        fastapi_app.state.lan_manager = lan_manager
+        fastapi_app.state.tunnel_manager = tunnel_manager
         fastapi_app.state.safe_tools = tool_executor
         fastapi_app.state.approval_queue = approval_queue
         fastapi_app.state.tool_registry = tool_registry
         fastapi_app.state.llm_manager = llm_manager
+        mcp_server = mcp_server_holder["server"]
         try:
-            yield
+            # Start mcp 2.x StreamableHTTPSessionManager alongside the FastAPI lifespan.
+            async with mcp_server.session_manager.run():
+                yield
         finally:
+            await tunnel_manager.stop()
+            await lan_manager.stop()
             await pm.shutdown_all()
 
     fastapi_app = FastAPI(title=APP_NAME, lifespan=lifespan)
+    mcp_server, mcp_http_app = build_embedded_mcp_server(fastapi_app)
+    mcp_server_holder["server"] = mcp_server
+    fastapi_app.state.mcp_server = mcp_server
+    fastapi_app.add_middleware(
+        MCPHttpAuthMiddleware,
+        fastapi_app=fastapi_app,
+        mcp_http_app=mcp_http_app,
+    )
     fastapi_app.include_router(routes_actions.router)
     fastapi_app.include_router(routes_approvals.router)
     fastapi_app.include_router(routes_chat.router)
     fastapi_app.include_router(routes_agent.agent_router)
     fastapi_app.include_router(routes_agent.admin_router)
+    fastapi_app.include_router(routes_network.router)
 
     @fastapi_app.get("/", response_model=None)
     async def index() -> Response:
