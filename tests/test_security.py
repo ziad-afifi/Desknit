@@ -283,3 +283,165 @@ def test_tier2_root_helper_script_exits_126(args: list[str]) -> None:
     )
     assert proc.returncode == 126
     assert "DENIED" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Security Regression Suite
+# ---------------------------------------------------------------------------
+
+
+def _make_phase4_app(tmp_path: Path):
+    from backend.main import create_app
+
+    root = tmp_path / "workspace"
+    root.mkdir(parents=True, exist_ok=True)
+    db_path = tmp_path / "db_store" / "tether.db"
+    secrets_path = tmp_path / "db_store" / "secrets.json"
+    app = create_app(
+        db_path=db_path,
+        secrets_path=secrets_path,
+        helper_path=HELPER_PATH,
+    )
+    return app, root, secrets_path
+
+
+def test_remote_listener_physical_isolation_blocks_desktop_routes(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from backend.tunnel_manager import create_remote_agent_app
+
+    parent_app, _root, _secrets_path = _make_phase4_app(tmp_path)
+    with TestClient(parent_app):
+        local_token = parent_app.state.token_manager.get_token("local")
+        remote_app = create_remote_agent_app(parent_app)
+        remote_client = TestClient(remote_app)
+
+        blocked_routes = [
+            ("GET", "/"),
+            ("POST", "/api/approvals/1/approve"),
+            ("POST", "/api/approvals/1/reject"),
+            ("GET", "/api/llm/settings"),
+            ("GET", "/api/tokens"),
+            ("GET", "/api/network/status"),
+            ("GET", "/api/sections"),
+        ]
+        for method, path in blocked_routes:
+            resp = remote_client.request(method, path)
+            assert resp.status_code == 404, (
+                f"Expected 404 on {method} {path}, got {resp.status_code}"
+            )
+
+        # Even a valid privileged local_api_token must be rejected on the remote listener.
+        health_resp = remote_client.get(
+            "/api/v1/agent/health",
+            headers={"X-Tether-Token": local_token},
+        )
+        assert health_resp.status_code == 403
+
+
+def test_remote_token_rbac_matrix_and_audit_trail(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    app, root, _secrets_path = _make_phase4_app(tmp_path)
+    target = root / "note.txt"
+    target.write_text("hello", encoding="utf-8")
+
+    with TestClient(app) as client:
+        app.state.db.update_llm_settings({"allowed_roots": [str(root)]})
+        remote_token = app.state.token_manager.get_token("remote")
+        headers = {"X-Tether-Token": remote_token}
+
+        blocked_calls = [
+            ("/api/v1/agent/fs", {"operation": "list_dir", "path": str(root)}),
+            (
+                "/api/v1/agent/fs",
+                {"operation": "write_file", "path": str(root / "evil.txt"), "content": "x"},
+            ),
+            ("/api/v1/agent/fs", {"operation": "read_file", "path": str(target)}),
+            ("/api/v1/agent/delete", {"path": str(target), "reason": "remote attempt"}),
+        ]
+        for path, body in blocked_calls:
+            resp = client.post(path, json=body, headers=headers)
+            assert resp.status_code == 403, f"Expected 403 on {path} {body}, got {resp.status_code}"
+
+        logs = app.state.db.list_audit_logs(caller="Remote Agent", status="denied", limit=50)
+        assert len(logs) == len(blocked_calls)
+        for row in logs:
+            assert row["status"] == "denied"
+            assert remote_token not in str(row["arguments_json"])
+            assert remote_token not in str(row["detail"])
+
+
+def test_lan_client_cannot_access_loopback_admin_endpoints(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from backend.config import LAN_SESSION_COOKIE_NAME
+    from backend.lan_manager import LANAuthASGIWrapper
+
+    app, _root, _secrets_path = _make_phase4_app(tmp_path)
+    with TestClient(app):
+        lan_auth = app.state.lan_auth_manager
+        username, _pw = lan_auth.ensure_credentials()
+        raw_cookie, _session = lan_auth.create_session(username, "192.168.1.50", "pytest-browser")
+
+        wrapped = LANAuthASGIWrapper(app, lan_auth)
+        lan_client = TestClient(wrapped)
+        lan_client.cookies.set(LAN_SESSION_COOKIE_NAME, raw_cookie)
+
+        blocked_admin_routes = [
+            ("GET", "/api/tokens", None),
+            ("POST", "/api/tokens/reveal", {"scope": "local"}),
+            ("POST", "/api/tokens/regenerate", {"scope": "remote"}),
+            ("GET", "/api/network/status", None),
+            ("POST", "/api/network/lan/toggle", {"enabled": False}),
+            ("POST", "/api/network/tunnel/toggle", {"enabled": False}),
+            ("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+        ]
+        for method, path, body in blocked_admin_routes:
+            resp = lan_client.request(method, path, json=body)
+            assert resp.status_code == 403, (
+                f"Expected 403 on {method} {path}, got {resp.status_code}"
+            )
+
+
+def test_audit_log_redacts_secrets_and_never_stores_plaintext_lan_password(tmp_path: Path) -> None:
+    import json
+
+    from fastapi.testclient import TestClient
+
+    app, _root, secrets_path = _make_phase4_app(tmp_path)
+    with TestClient(app) as client:
+        _username, plaintext_password = app.state.lan_auth_manager.ensure_credentials()
+        assert plaintext_password is not None
+
+        raw_secrets_text = secrets_path.read_text(encoding="utf-8")
+        secrets_data = json.loads(raw_secrets_text)
+        assert "lan_password_hash" in secrets_data
+        assert secrets_data["lan_password_hash"].startswith("pbkdf2_sha256$")
+        assert plaintext_password not in raw_secrets_text
+
+        local_token = app.state.token_manager.get_token("local")
+        remote_token = app.state.token_manager.get_token("remote")
+
+        # Trigger real token-bearing API calls and verify raw tokens are never logged.
+        client.get("/api/v1/agent/health", headers={"X-Tether-Token": local_token})
+        client.post(
+            "/api/v1/agent/health",
+            headers={"X-Tether-Token": "bad-token-attempt"},
+        )
+        # Verify credential-like keys passed in audit arguments are redacted.
+        app.state.db.add_audit_log(
+            caller_identity="Local Agent",
+            token_scope="local",
+            client_ip="127.0.0.1",
+            endpoint_or_tool="test.redaction",
+            arguments={"X-Tether-Token": local_token, "nested": {"token": remote_token}},
+            status="ok",
+        )
+
+        logs = app.state.db.list_audit_logs(limit=50)
+        assert len(logs) >= 2
+        for row in logs:
+            combined = f"{row['arguments_json']} {row['detail']}"
+            assert local_token not in combined
+            assert remote_token not in combined

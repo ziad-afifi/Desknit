@@ -1843,6 +1843,15 @@ input[type="checkbox"] {
 .approval-output-pre,
 .approval-target,
 .approval-meta-val,
+.audit-args-pre,
+.audit-endpoint,
+.audit-detail,
+.net-value-box,
+.net-once-val,
+.net-inline-code,
+.net-code-pre,
+.net-session-ip,
+.net-session-ua,
 .chat-msg-body,
 .chat-result-pre,
 .chat-tool-pre,
@@ -1853,6 +1862,586 @@ input[type="checkbox"] {
   -webkit-user-select: text;
   user-select: text;
   cursor: text;
+}
+
+/* Activity & Network Top-bar Buttons */
+.btn-network {
+  gap: 6px;
+}
+
+.net-dot-OFF {
+  background: var(--status-stopped);
+}
+
+.net-dot-ON {
+  background: var(--status-running);
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+
+/* Activity & Audit Log Modal */
+.activity-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.activity-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.activity-filters .input {
+  width: auto;
+  min-width: 128px;
+}
+
+.activity-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.activity-modal-body {
+  max-height: 72vh;
+}
+
+.audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.audit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-base);
+}
+
+.audit-row.audit-status-denied {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.audit-row.audit-status-error {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.audit-row-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.audit-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.audit-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.audit-caller-local-agent {
+  color: #60a5fa;
+  border-color: rgba(59, 130, 246, 0.42);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.audit-caller-remote-agent {
+  color: #c084fc;
+  border-color: rgba(192, 132, 252, 0.42);
+  background: rgba(192, 132, 252, 0.14);
+}
+
+.audit-caller-lan-user {
+  color: #22d3ee;
+  border-color: rgba(34, 211, 238, 0.42);
+  background: rgba(34, 211, 238, 0.14);
+}
+
+.audit-caller-user {
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.35);
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.audit-status-pill-ok {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.audit-status-pill-denied {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.audit-status-pill-error {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.15);
+}
+
+.audit-endpoint {
+  font-size: 11.5px;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.audit-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.audit-ip {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.audit-detail {
+  font-size: 11.5px;
+  color: #cbd5e1;
+  word-break: break-word;
+}
+
+.audit-args-details {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.audit-args-details > summary {
+  padding: 4px 9px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.audit-args-details > summary:hover {
+  color: var(--text-primary);
+}
+
+.audit-args-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-terminal);
+  color: #d6dde7;
+  font-size: 11px;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Agent Channel & Network Modal */
+.net-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.net-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-base);
+}
+
+.net-tab {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.net-tab:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.net-tab.is-active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.net-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.net-modal-body {
+  max-height: 76vh;
+}
+
+.net-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.net-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-base);
+}
+
+.net-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.net-card-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.net-subtitle {
+  margin: 0 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.net-card-desc {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.net-status-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.net-token-actions,
+.net-btn-row,
+.net-once-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.net-value-row,
+.net-url-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.net-value-box {
+  flex: 1;
+  min-width: 160px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-terminal);
+  color: #e6edf3;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.net-once-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.net-once-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.net-once-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #fde68a;
+}
+
+.net-once-val {
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-terminal);
+  color: #fde68a;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.net-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.net-kv-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.net-kv-key {
+  color: var(--text-muted);
+  font-weight: 600;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.net-kv-note {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.net-inline-code {
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-terminal);
+  color: #e6edf3;
+  font-size: 11px;
+}
+
+.net-code-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-terminal);
+  color: #d6dde7;
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.net-callout {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.net-callout-security {
+  border-color: rgba(59, 130, 246, 0.48);
+  background: rgba(59, 130, 246, 0.12);
+  color: #bfdbfe;
+}
+
+.net-callout-warn {
+  border-color: rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+}
+
+.net-callout-err {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fecaca;
+}
+
+.net-lan-details {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.net-qr-layout {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+/* Light padded frame around dark QR SVG so phone cameras scan reliably. */
+.net-qr-frame {
+  width: 176px;
+  height: 176px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+}
+
+.net-qr-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+.net-qr-empty {
+  color: #334155;
+  font-size: 11px;
+  text-align: center;
+}
+
+.net-qr-controls {
+  flex: 1;
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.net-sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.net-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.net-session-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.net-session-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.net-session-ip {
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.net-session-user {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.net-session-ua {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.net-session-times {
+  font-size: 10.5px;
+  color: #7c8798;
+}
+
+.net-cli-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.net-cli-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 11.5px;
+}
+
+.net-cli-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.net-cli-pill.is-ok {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.net-cli-pill.is-missing {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
 }
 
 /* Toasts */

@@ -31,6 +31,13 @@
         <span>Approvals</span>
         <span class="approvals-badge" id="approvals-badge">0</span>
       </button>
+      <button type="button" class="btn btn-secondary btn-activity" id="btn-activity" aria-haspopup="dialog" aria-controls="activity-modal">
+        <span>Activity</span>
+      </button>
+      <button type="button" class="btn btn-secondary btn-network" id="btn-network" aria-haspopup="dialog" aria-controls="network-modal">
+        <span class="status-dot net-dot-OFF" id="network-status-dot" aria-hidden="true"></span>
+        <span>Agent &amp; Net</span>
+      </button>
       <div class="llm-controls" role="group" aria-label="LLM controls">
         <span class="llm-state-pill llm-state-OFF" id="llm-state-pill" title="LLM status">
           <span class="status-dot llm-dot-OFF" id="llm-state-dot" aria-hidden="true"></span>
@@ -397,6 +404,250 @@
         <div class="approvals-list" id="approvals-list">
           <div class="empty-state">No pending approvals right now.</div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="activity-modal" role="dialog" aria-modal="true" aria-labelledby="activity-modal-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="activity-modal-head">
+          <h2 id="activity-modal-title">Activity &amp; Audit Log</h2>
+          <div class="activity-filters">
+            <select id="audit-filter-caller" class="input input-compact" aria-label="Filter by caller">
+              <option value="">All callers</option>
+              <option value="Local Agent">Local Agent</option>
+              <option value="Remote Agent">Remote Agent</option>
+              <option value="LAN User">LAN User</option>
+              <option value="User">User</option>
+            </select>
+            <select id="audit-filter-status" class="input input-compact" aria-label="Filter by status">
+              <option value="">All statuses</option>
+              <option value="ok">ok</option>
+              <option value="denied">denied</option>
+              <option value="error">error</option>
+            </select>
+          </div>
+        </div>
+        <div class="activity-header-actions">
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-audit-refresh">Refresh</button>
+          <button type="button" class="btn-icon" data-close-modal="activity-modal" aria-label="Close modal">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body activity-modal-body">
+        <div class="audit-list" id="audit-list">
+          <div class="empty-state">No audit log entries yet.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="network-modal" role="dialog" aria-modal="true" aria-labelledby="network-modal-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="net-modal-head">
+          <h2 id="network-modal-title">Agent Channel &amp; Network</h2>
+          <div class="net-tabs" role="tablist" aria-label="Network settings tabs">
+            <button type="button" role="tab" class="net-tab is-active" id="net-tab-tokens" aria-selected="true" aria-controls="net-panel-tokens">Tokens &amp; MCP</button>
+            <button type="button" role="tab" class="net-tab" id="net-tab-lan" aria-selected="false" aria-controls="net-panel-lan">LAN Access</button>
+            <button type="button" role="tab" class="net-tab" id="net-tab-tunnel" aria-selected="false" aria-controls="net-panel-tunnel">Remote Tunnel</button>
+          </div>
+        </div>
+        <button type="button" class="btn-icon" data-close-modal="network-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body net-modal-body">
+        <div id="net-desktop-only-notice" class="net-callout net-callout-warn hidden" role="alert">
+          <strong>Desktop App Only:</strong> Token management, LAN pairing, and Remote Tunnel controls can only be accessed from the local Tether desktop window on loopback.
+        </div>
+
+        <section id="net-panel-tokens" class="net-panel" role="tabpanel" aria-labelledby="net-tab-tokens">
+          <div class="net-card">
+            <div class="net-card-header">
+              <div>
+                <h3 class="net-card-title">Local Agent Token</h3>
+                <p class="net-card-desc">Full local agent access via <code class="mono">X-Tether-Token</code> header on loopback.</p>
+              </div>
+              <div class="net-token-actions">
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-token-local-copy">Copy</button>
+                <button type="button" class="btn btn-sm btn-danger" id="btn-token-local-regen">Regenerate</button>
+              </div>
+            </div>
+            <div class="net-value-row">
+              <code class="mono net-value-box" id="token-local-val">••••••••</code>
+            </div>
+            <div id="token-local-once" class="net-once-box hidden">
+              <div class="net-once-head">
+                <span class="net-once-label">New local token (shown once — save it now)</span>
+                <div class="net-once-actions">
+                  <button type="button" class="btn btn-sm btn-secondary" id="btn-token-local-once-copy">Copy</button>
+                  <button type="button" class="btn-icon" id="btn-token-local-once-dismiss" aria-label="Dismiss token">&times;</button>
+                </div>
+              </div>
+              <code class="mono net-once-val" id="token-local-once-val"></code>
+            </div>
+          </div>
+
+          <div class="net-card">
+            <div class="net-card-header">
+              <div>
+                <h3 class="net-card-title">Remote Agent Token</h3>
+                <p class="net-card-desc">Read/Actions/LLM/Propose only &mdash; cannot delete files, read/write FS, or approve commands.</p>
+              </div>
+              <div class="net-token-actions">
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-token-remote-copy">Copy</button>
+                <button type="button" class="btn btn-sm btn-danger" id="btn-token-remote-regen">Regenerate</button>
+              </div>
+            </div>
+            <div class="net-value-row">
+              <code class="mono net-value-box" id="token-remote-val">••••••••</code>
+            </div>
+            <div id="token-remote-once" class="net-once-box hidden">
+              <div class="net-once-head">
+                <span class="net-once-label">New remote token (shown once — save it now)</span>
+                <div class="net-once-actions">
+                  <button type="button" class="btn btn-sm btn-secondary" id="btn-token-remote-once-copy">Copy</button>
+                  <button type="button" class="btn-icon" id="btn-token-remote-once-dismiss" aria-label="Dismiss token">&times;</button>
+                </div>
+              </div>
+              <code class="mono net-once-val" id="token-remote-once-val"></code>
+            </div>
+          </div>
+
+          <div class="net-card">
+            <div class="net-card-header">
+              <div>
+                <h3 class="net-card-title">MCP Server Setup</h3>
+                <p class="net-card-desc">Connect external AI agents via Streamable HTTP or local stdio.</p>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-mcp-copy-config">Copy MCP Config</button>
+            </div>
+            <div class="net-kv-list">
+              <div class="net-kv-row">
+                <span class="net-kv-key">Streamable HTTP</span>
+                <code class="mono net-inline-code" id="mcp-http-url">http://127.0.0.1:7740/mcp</code>
+                <span class="net-kv-note">(header: <code class="mono">X-Tether-Token</code>)</span>
+              </div>
+              <div class="net-kv-row">
+                <span class="net-kv-key">Stdio Command</span>
+                <code class="mono net-inline-code">python -m backend.mcp_server</code>
+              </div>
+            </div>
+            <pre class="mono net-code-pre" id="mcp-config-snippet"></pre>
+          </div>
+        </section>
+
+        <section id="net-panel-lan" class="net-panel hidden" role="tabpanel" aria-labelledby="net-tab-lan">
+          <div class="net-card">
+            <div class="net-card-header">
+              <div class="net-status-head">
+                <h3 class="net-card-title">LAN Access</h3>
+                <span class="status-pill status-STOPPED" id="lan-status-pill">OFF</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-run" id="btn-lan-toggle">Enable LAN Access</button>
+            </div>
+            <p class="net-card-desc">Exposes Tether on your local network with mandatory session authentication. Admin/token/network endpoints stay loopback-only.</p>
+            <div id="lan-error-box" class="net-callout net-callout-err hidden" role="alert"></div>
+
+            <div id="lan-active-details" class="net-lan-details hidden">
+              <div class="net-url-bar">
+                <span class="net-kv-key">LAN URL</span>
+                <code class="mono net-value-box" id="lan-url-val"></code>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-lan-copy-url">Copy URL</button>
+              </div>
+
+              <div class="net-qr-layout">
+                <div class="net-qr-frame">
+                  <img id="lan-qr-img" class="net-qr-img" alt="LAN pairing QR code">
+                  <span id="lan-qr-empty" class="net-qr-empty">No QR generated</span>
+                </div>
+                <div class="net-qr-controls">
+                  <h4 class="net-subtitle">Offline Pairing QR Code</h4>
+                  <p class="net-card-desc">Scan from a phone on the same Wi-Fi to sign in with a single-use 5-minute pairing link.</p>
+                  <div class="net-btn-row">
+                    <button type="button" class="btn btn-sm btn-secondary" id="btn-lan-refresh-qr">Refresh QR (5 min)</button>
+                    <button type="button" class="btn btn-sm btn-secondary" id="btn-lan-copy-pair">Copy Pair Link</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="net-card">
+            <div class="net-card-header">
+              <div>
+                <h3 class="net-card-title">LAN Credentials</h3>
+                <p class="net-card-desc">Username: <code class="mono" id="lan-username-val">tether-admin</code></p>
+              </div>
+              <button type="button" class="btn btn-sm btn-danger" id="btn-lan-regen-creds">Regenerate Credentials</button>
+            </div>
+            <div id="lan-password-once" class="net-once-box hidden">
+              <div class="net-once-head">
+                <span class="net-once-label">One-time LAN password (shown only once)</span>
+                <div class="net-once-actions">
+                  <button type="button" class="btn btn-sm btn-secondary" id="btn-lan-copy-password">Copy Password</button>
+                  <button type="button" class="btn-icon" id="btn-lan-dismiss-password" aria-label="Dismiss password">&times;</button>
+                </div>
+              </div>
+              <code class="mono net-once-val" id="lan-password-once-val"></code>
+            </div>
+          </div>
+
+          <div class="net-card">
+            <div class="net-card-header">
+              <div>
+                <h3 class="net-card-title">Active LAN Sessions</h3>
+                <p class="net-card-desc" id="lan-sessions-count">0 active session(s)</p>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-lan-revoke-all">Revoke All Sessions</button>
+            </div>
+            <div id="lan-sessions-list" class="net-sessions-list">
+              <div class="empty-state">No active LAN sessions.</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="net-panel-tunnel" class="net-panel hidden" role="tabpanel" aria-labelledby="net-tab-tunnel">
+          <div class="net-callout net-callout-security" role="note">
+            <strong>Isolated Port 7741 &middot; Remote RBAC Only</strong> &mdash; Exposes <code class="mono">/api/v1/*</code> with Remote Token. Desktop UI, Approve/Reject, Settings, and FS tools are physically unreachable.
+          </div>
+
+          <div class="net-card">
+            <div class="net-card-header">
+              <div class="net-status-head">
+                <h3 class="net-card-title">Remote Tunnel</h3>
+                <span class="status-pill status-STOPPED" id="tunnel-status-pill">OFF</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-run" id="btn-tunnel-toggle">Start Remote Tunnel</button>
+            </div>
+
+            <div class="field">
+              <label for="tunnel-provider-select">Tunnel Provider</label>
+              <select id="tunnel-provider-select" class="input">
+                <option value="cloudflared">Cloudflare Tunnel (cloudflared) &mdash; Default</option>
+                <option value="tailscale">Tailscale Funnel (tailscale)</option>
+              </select>
+            </div>
+
+            <div class="net-cli-grid">
+              <div class="net-cli-item">
+                <code class="mono">cloudflared</code>
+                <span class="net-cli-pill" id="cli-cloudflared-status">Checking…</span>
+              </div>
+              <div class="net-cli-item">
+                <code class="mono">tailscale</code>
+                <span class="net-cli-pill" id="cli-tailscale-status">Checking…</span>
+              </div>
+            </div>
+
+            <div id="tunnel-public-wrap" class="net-url-bar hidden">
+              <span class="net-kv-key">Public URL</span>
+              <code class="mono net-value-box" id="tunnel-public-url"></code>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-tunnel-copy-url">Copy URL</button>
+            </div>
+
+            <div id="tunnel-error-box" class="net-callout net-callout-err hidden" role="alert"></div>
+          </div>
+        </section>
       </div>
     </div>
   </div>

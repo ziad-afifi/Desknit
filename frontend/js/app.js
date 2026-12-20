@@ -1,6 +1,8 @@
+import { createActivityController } from "/js/activity.js";
 import { createApprovalsController } from "/js/approvals.js";
 import { createChatController } from "/js/chat.js";
 import { LogViewer } from "/js/logs.js";
+import { createNetworkController } from "/js/network.js";
 
 const VALID_CATEGORIES = [
   "container",
@@ -32,6 +34,8 @@ const el = {};
 let logViewer = null;
 let chatController = null;
 let approvalsController = null;
+let activityController = null;
+let networkController = null;
 
 function cacheElements() {
   el.telemetryCpu = document.getElementById("telemetry-cpu");
@@ -123,7 +127,10 @@ async function apiRequest(path, options = {}) {
 
   if (!response.ok) {
     const detail = data?.detail || `${response.status} ${response.statusText}`;
-    throw new Error(detail);
+    const err = new Error(detail);
+    // Attach HTTP status so controllers (e.g. network.js) can detect 403 desktop-only gating.
+    err.status = response.status;
+    throw err;
   }
   return data;
 }
@@ -273,6 +280,8 @@ function connectStatusWs() {
       if (chatController) chatController.handleApprovalEvent(payload);
     } else if (payload.type === "chat_message_added") {
       if (chatController) chatController.handleChatMessageAdded(payload.message);
+    } else if (payload.type === "audit_log_added") {
+      if (activityController) activityController.handleAuditEvent(payload);
     }
   };
 
@@ -1272,6 +1281,23 @@ async function init() {
     openActionModalWithPreset,
   });
   await approvalsController.init();
+
+  activityController = createActivityController({
+    apiRequest,
+    showToast,
+    openModal,
+    closeModal,
+  });
+  await activityController.init();
+
+  networkController = createNetworkController({
+    apiRequest,
+    showToast,
+    openModal,
+    closeModal,
+    openConfirmModal,
+  });
+  await networkController.init();
 
   chatController = createChatController({
     apiRequest,
