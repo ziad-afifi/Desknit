@@ -33,6 +33,35 @@
   box-sizing: border-box;
 }
 
+/* Disable native GTK3 overlay scrollbars in WebKitGTK so compositor-layer scrollbars
+   never paint above open position: fixed modals. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 html,
 body {
   height: 100%;
@@ -69,11 +98,11 @@ body {
   z-index: 20;
   flex-shrink: 0;
   height: var(--topbar-height);
-  padding: 0 16px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
 }
@@ -227,6 +256,10 @@ body {
 
 /* Main split workspace */
 .workspace {
+  /* Isolate workspace scrollbars in a stacking context strictly below .modal-backdrop (z-index: 100). */
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
   /* Use flex remaining height instead of calc(100vh - --topbar-height) so wrapping topbar never clips content. */
   flex: 1;
   min-height: 0;
@@ -2822,8 +2855,8 @@ input[type="checkbox"] {
 }
 
 /* Responsive */
-/* Wrap topbar below 1380px so all action buttons stay visible on 1280/1366px laptops. */
-@media (max-width: 1380px) {
+/* Wrap topbar below 1320px so the single-row header stays crisp at 1420px and wraps cleanly when resized narrower. */
+@media (max-width: 1320px) {
   .topbar {
     height: auto;
     min-height: var(--topbar-height);

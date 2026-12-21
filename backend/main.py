@@ -38,7 +38,8 @@ from backend.tunnel_manager import TunnelManager
 _SERVER_READY_TIMEOUT_SEC = 10.0
 _SERVER_POLL_INTERVAL_SEC = 0.05
 _SHUTDOWN_TIMEOUT_SEC = 10.0
-_WINDOW_WIDTH = 1280
+# 1420px fits the full Phase 5 topbar in a single row on launch while staying inside 1080p screens.
+_WINDOW_WIDTH = 1420
 _WINDOW_HEIGHT = 820
 _WINDOW_MIN_SIZE = (900, 600)
 _WINDOW_BG_COLOR = "#0f1117"
