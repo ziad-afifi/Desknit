@@ -47,6 +47,13 @@ body {
   overflow-x: hidden;
 }
 
+/* Flex-column viewport shell so .workspace absorbs remaining height when .topbar wraps. */
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
 .hidden {
   display: none !important;
 }
@@ -60,6 +67,7 @@ body {
   position: sticky;
   top: 0;
   z-index: 20;
+  flex-shrink: 0;
   height: var(--topbar-height);
   padding: 0 16px;
   display: flex;
@@ -219,7 +227,9 @@ body {
 
 /* Main split workspace */
 .workspace {
-  height: calc(100vh - var(--topbar-height));
+  /* Use flex remaining height instead of calc(100vh - --topbar-height) so wrapping topbar never clips content. */
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 56%) minmax(0, 44%);
   overflow: hidden;
@@ -459,6 +469,9 @@ input[type="checkbox"] {
 
 /* Sections */
 .section-card {
+  /* Prevent flex-column compression: overflow:hidden overrides min-height:auto in Flexbox,
+     so without flex-shrink:0 multiple sections squish instead of scrolling .pane-body. */
+  flex-shrink: 0;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1194,6 +1207,7 @@ input[type="checkbox"] {
 }
 
 .chat-msg {
+  flex-shrink: 0;
   padding: 9px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -1524,6 +1538,7 @@ input[type="checkbox"] {
 }
 
 .approval-card {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1932,6 +1947,7 @@ input[type="checkbox"] {
 }
 
 .audit-row {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2136,6 +2152,7 @@ input[type="checkbox"] {
 }
 
 .net-card {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2543,6 +2560,7 @@ input[type="checkbox"] {
 }
 
 .chain-step-card {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2804,7 +2822,8 @@ input[type="checkbox"] {
 }
 
 /* Responsive */
-@media (max-width: 1180px) {
+/* Wrap topbar below 1380px so all action buttons stay visible on 1280/1366px laptops. */
+@media (max-width: 1380px) {
   .topbar {
     height: auto;
     min-height: var(--topbar-height);
@@ -2821,6 +2840,8 @@ input[type="checkbox"] {
 
 @media (max-width: 960px) {
   body {
+    height: auto;
+    min-height: 100vh;
     overflow-y: auto;
     overflow-x: hidden;
   }
@@ -2832,6 +2853,8 @@ input[type="checkbox"] {
   }
 
   .workspace {
+    /* Let stacked panes size naturally inside the auto-height mobile body. */
+    flex: none;
     height: auto;
     grid-template-columns: 1fr;
     overflow: visible;
