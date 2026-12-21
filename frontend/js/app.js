@@ -3,6 +3,7 @@ import { createApprovalsController } from "/js/approvals.js";
 import { createChatController } from "/js/chat.js";
 import { LogViewer } from "/js/logs.js";
 import { createNetworkController } from "/js/network.js";
+import { createYamlModalController } from "/js/yaml_modal.js";
 
 const VALID_CATEGORIES = [
   "container",
@@ -28,6 +29,9 @@ const state = {
   statusReconnectTimer: null,
   confirmCallback: null,
   importDraft: null,
+  actionMode: "single",
+  chainSteps: [],
+  editingActionId: null,
 };
 
 const el = {};
@@ -36,6 +40,7 @@ let chatController = null;
 let approvalsController = null;
 let activityController = null;
 let networkController = null;
+let yamlModalController = null;
 
 function cacheElements() {
   el.telemetryCpu = document.getElementById("telemetry-cpu");
@@ -67,6 +72,12 @@ function cacheElements() {
   el.actionSectionId = document.getElementById("action-section-id");
   el.actionCategory = document.getElementById("action-category");
   el.actionName = document.getElementById("action-name");
+  el.actionModeSingle = document.getElementById("action-mode-single");
+  el.actionModeChain = document.getElementById("action-mode-chain");
+  el.actionSingleFields = document.getElementById("action-single-fields");
+  el.actionChainFields = document.getElementById("action-chain-fields");
+  el.actionChainStepsList = document.getElementById("action-chain-steps-list");
+  el.btnAddChainStep = document.getElementById("btn-add-chain-step");
   el.actionStartCmd = document.getElementById("action-start-cmd");
   el.actionStopCmd = document.getElementById("action-stop-cmd");
   el.actionCwd = document.getElementById("action-cwd");
@@ -379,6 +390,14 @@ function renderActionRow(action) {
   catBadge.textContent = action.category;
   top.appendChild(catBadge);
 
+  const hasChainSteps = Array.isArray(action.steps) && action.steps.length > 0;
+  if (hasChainSteps) {
+    const chainBadge = document.createElement("span");
+    chainBadge.className = "badge badge-chain";
+    chainBadge.textContent = `chain · ${action.steps.length} steps`;
+    top.appendChild(chainBadge);
+  }
+
   if (action.is_one_shot) {
     const oneShotBadge = document.createElement("span");
     oneShotBadge.className = "badge badge-oneshot";
@@ -390,8 +409,9 @@ function renderActionRow(action) {
 
   const cmdEl = document.createElement("div");
   cmdEl.className = "action-cmd";
-  cmdEl.textContent = action.start_cmd;
-  cmdEl.title = `${action.start_cmd}\ncwd: ${action.cwd}`;
+  const displayCmd = hasChainSteps ? formatChainPreview(action.steps, action.start_cmd) : action.start_cmd;
+  cmdEl.textContent = displayCmd;
+  cmdEl.title = `${displayCmd}\ncwd: ${action.cwd}`;
   body.appendChild(cmdEl);
 
   const controls = document.createElement("div");
@@ -837,6 +857,261 @@ function populateActionSectionSelect(selectedSectionId) {
   }
 }
 
+function formatChainPreview(steps, fallbackCmd = "") {
+  if (!Array.isArray(steps) || steps.length === 0) return fallbackCmd || "";
+  const parts = steps.map((step) => {
+    if (step?.type === "action") {
+      const target = getActionById(Number(step.action_id));
+      return target ? target.name : `action #${step.action_id}`;
+    }
+    const label = typeof step?.label === "string" ? step.label.trim() : "";
+    const command = typeof step?.command === "string" ? step.command.trim() : "";
+    return label || command || "command";
+  });
+  return parts.join(" → ") || fallbackCmd || "";
+}
+
+function createDefaultCommandStep() {
+  return { type: "command", label: "", command: "", cwd: "" };
+}
+
+function setActionMode(mode) {
+  const isChain = mode === "chain";
+  state.actionMode = isChain ? "chain" : "single";
+
+  el.actionModeSingle.classList.toggle("is-active", !isChain);
+  el.actionModeSingle.setAttribute("aria-pressed", String(!isChain));
+  el.actionModeChain.classList.toggle("is-active", isChain);
+  el.actionModeChain.setAttribute("aria-pressed", String(isChain));
+
+  el.actionSingleFields.classList.toggle("hidden", isChain);
+  el.actionChainFields.classList.toggle("hidden", !isChain);
+
+  // Disable HTML5 required constraint in Chain mode so hidden start_cmd never blocks saving.
+  if (isChain) {
+    el.actionStartCmd.removeAttribute("required");
+  } else {
+    el.actionStartCmd.setAttribute("required", "");
+  }
+}
+
+function buildExistingActionSelect(selectedActionId, excludeActionId) {
+  const select = document.createElement("select");
+  select.className = "input input-compact";
+  select.setAttribute("aria-label", "Target existing action");
+
+  const placeholderOpt = document.createElement("option");
+  placeholderOpt.value = "";
+  placeholderOpt.textContent = "Select an action…";
+  select.appendChild(placeholderOpt);
+
+  let optionCount = 0;
+  for (const section of state.sections) {
+    const eligible = (section.actions || []).filter((a) => a.id !== excludeActionId);
+    if (eligible.length === 0) continue;
+
+    const group = document.createElement("optgroup");
+    group.label = section.name;
+    for (const candidate of eligible) {
+      const opt = document.createElement("option");
+      opt.value = String(candidate.id);
+      opt.textContent = candidate.name;
+      if (Number(selectedActionId) === candidate.id) {
+        opt.selected = true;
+      }
+      group.appendChild(opt);
+      optionCount += 1;
+    }
+    select.appendChild(group);
+  }
+
+  if (optionCount === 0) {
+    placeholderOpt.textContent = "No other actions available";
+  }
+
+  return select;
+}
+
+function renderChainSteps() {
+  const fragment = document.createDocumentFragment();
+
+  if (state.chainSteps.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "chain-steps-empty";
+    empty.textContent = 'No steps yet. Click "+ Add Step" to build a sequential chain.';
+    fragment.appendChild(empty);
+    el.actionChainStepsList.replaceChildren(fragment);
+    return;
+  }
+
+  state.chainSteps.forEach((step, index) => {
+    const card = document.createElement("div");
+    card.className = "chain-step-card";
+
+    const header = document.createElement("div");
+    header.className = "chain-step-header";
+
+    const badge = document.createElement("span");
+    badge.className = "chain-step-badge mono";
+    badge.textContent = `#${index + 1}`;
+    header.appendChild(badge);
+
+    const typeSelect = document.createElement("select");
+    typeSelect.className = "input input-compact chain-step-type";
+    typeSelect.setAttribute("aria-label", `Step ${index + 1} type`);
+
+    const optCmd = document.createElement("option");
+    optCmd.value = "command";
+    optCmd.textContent = "Inline Command";
+    typeSelect.appendChild(optCmd);
+
+    const optAct = document.createElement("option");
+    optAct.value = "action";
+    optAct.textContent = "Existing Action";
+    typeSelect.appendChild(optAct);
+
+    typeSelect.value = step.type === "action" ? "action" : "command";
+    typeSelect.addEventListener("change", () => {
+      if (typeSelect.value === "action") {
+        state.chainSteps[index] = { type: "action", action_id: "" };
+      } else {
+        state.chainSteps[index] = createDefaultCommandStep();
+      }
+      renderChainSteps();
+    });
+    header.appendChild(typeSelect);
+
+    const actionsWrap = document.createElement("div");
+    actionsWrap.className = "chain-step-actions";
+
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "btn-icon";
+    upBtn.title = "Move step up";
+    upBtn.setAttribute("aria-label", `Move step ${index + 1} up`);
+    upBtn.textContent = "↑";
+    upBtn.disabled = index === 0;
+    upBtn.addEventListener("click", () => {
+      if (index === 0) return;
+      const [moved] = state.chainSteps.splice(index, 1);
+      state.chainSteps.splice(index - 1, 0, moved);
+      renderChainSteps();
+    });
+    actionsWrap.appendChild(upBtn);
+
+    const downBtn = document.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "btn-icon";
+    downBtn.title = "Move step down";
+    downBtn.setAttribute("aria-label", `Move step ${index + 1} down`);
+    downBtn.textContent = "↓";
+    downBtn.disabled = index === state.chainSteps.length - 1;
+    downBtn.addEventListener("click", () => {
+      if (index >= state.chainSteps.length - 1) return;
+      const [moved] = state.chainSteps.splice(index, 1);
+      state.chainSteps.splice(index + 1, 0, moved);
+      renderChainSteps();
+    });
+    actionsWrap.appendChild(downBtn);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn-icon btn-icon-danger";
+    removeBtn.title = "Remove step";
+    removeBtn.setAttribute("aria-label", `Remove step ${index + 1}`);
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", () => {
+      state.chainSteps.splice(index, 1);
+      renderChainSteps();
+    });
+    actionsWrap.appendChild(removeBtn);
+
+    header.appendChild(actionsWrap);
+    card.appendChild(header);
+
+    const body = document.createElement("div");
+    body.className = "chain-step-body";
+
+    if (step.type === "action") {
+      const actionSelect = buildExistingActionSelect(step.action_id, state.editingActionId);
+      actionSelect.addEventListener("change", () => {
+        step.action_id = actionSelect.value ? Number(actionSelect.value) : "";
+      });
+      body.appendChild(actionSelect);
+    } else {
+      const labelInput = document.createElement("input");
+      labelInput.type = "text";
+      labelInput.className = "input input-compact";
+      labelInput.placeholder = "Step label (optional)";
+      labelInput.value = step.label || "";
+      labelInput.addEventListener("input", () => {
+        step.label = labelInput.value;
+      });
+      body.appendChild(labelInput);
+
+      const cmdInput = document.createElement("input");
+      cmdInput.type = "text";
+      cmdInput.className = "input input-compact mono";
+      cmdInput.placeholder = "e.g. docker compose down -v";
+      cmdInput.value = step.command || "";
+      cmdInput.addEventListener("input", () => {
+        step.command = cmdInput.value;
+      });
+      body.appendChild(cmdInput);
+
+      const cwdInput = document.createElement("input");
+      cwdInput.type = "text";
+      cwdInput.className = "input input-compact mono";
+      cwdInput.placeholder = "Optional cwd (defaults to action Working Directory)";
+      cwdInput.value = step.cwd || "";
+      cwdInput.addEventListener("input", () => {
+        step.cwd = cwdInput.value;
+      });
+      body.appendChild(cwdInput);
+    }
+
+    card.appendChild(body);
+    fragment.appendChild(card);
+  });
+
+  el.actionChainStepsList.replaceChildren(fragment);
+}
+
+function collectValidatedChainSteps() {
+  if (state.chainSteps.length === 0) {
+    return { error: "Add at least one step to save a Sequential Chain." };
+  }
+
+  const normalized = [];
+  for (let i = 0; i < state.chainSteps.length; i += 1) {
+    const raw = state.chainSteps[i];
+    if (raw.type === "action") {
+      const actionId = Number(raw.action_id);
+      if (!Number.isInteger(actionId) || actionId <= 0) {
+        return { error: `Step #${i + 1}: select an existing action.` };
+      }
+      if (state.editingActionId !== null && actionId === state.editingActionId) {
+        return { error: `Step #${i + 1}: a chain cannot reference itself.` };
+      }
+      normalized.push({ type: "action", action_id: actionId });
+    } else {
+      const command = String(raw.command ?? "").trim();
+      if (!command) {
+        return { error: `Step #${i + 1}: command is required.` };
+      }
+      const label = String(raw.label ?? "").trim();
+      const cwd = String(raw.cwd ?? "").trim();
+      normalized.push({
+        type: "command",
+        label,
+        command,
+        cwd,
+      });
+    }
+  }
+  return { steps: normalized };
+}
+
 function openActionModal(sectionId, action = null) {
   if (state.sections.length === 0) {
     showToast("Create a section first before adding an action.", "error");
@@ -845,6 +1120,7 @@ function openActionModal(sectionId, action = null) {
   el.actionForm.reset();
   populateActionSectionSelect(sectionId ?? state.sections[0].id);
   el.btnActionBrowseCwd.classList.toggle("hidden", !hasNativeFolderPicker());
+  state.editingActionId = action ? action.id : null;
 
   if (action) {
     el.actionModalTitle.textContent = "Edit Action";
@@ -857,12 +1133,33 @@ function openActionModal(sectionId, action = null) {
     el.actionEnvVars.value = formatEnvVarsText(action.env_vars);
     el.actionStatusCmd.value = action.status_cmd || "";
     el.actionOneShot.checked = Boolean(action.is_one_shot);
+
+    if (Array.isArray(action.steps) && action.steps.length > 0) {
+      state.chainSteps = action.steps.map((step) => {
+        if (step?.type === "action") {
+          return { type: "action", action_id: Number(step.action_id) };
+        }
+        return {
+          type: "command",
+          label: step?.label || "",
+          command: step?.command || "",
+          cwd: step?.cwd || "",
+        };
+      });
+      setActionMode("chain");
+    } else {
+      state.chainSteps = [];
+      setActionMode("single");
+    }
   } else {
     el.actionModalTitle.textContent = "New Action";
     el.actionId.value = "";
     el.actionCategory.value = "custom";
+    state.chainSteps = [];
+    setActionMode("single");
   }
 
+  renderChainSteps();
   openModal(el.actionModal);
   el.actionName.focus();
 }
@@ -876,6 +1173,10 @@ function openActionModalWithPreset(preset = {}) {
   el.actionForm.reset();
   populateActionSectionSelect(targetSectionId);
   el.btnActionBrowseCwd.classList.toggle("hidden", !hasNativeFolderPicker());
+  state.editingActionId = null;
+  state.chainSteps = [];
+  setActionMode("single");
+  renderChainSteps();
 
   el.actionModalTitle.textContent = "New Action";
   el.actionId.value = "";
@@ -1107,6 +1408,24 @@ function bindEvents() {
     }
   });
 
+  // Action mode toggle & chain step builder controls
+  el.actionModeSingle.addEventListener("click", () => {
+    setActionMode("single");
+  });
+
+  el.actionModeChain.addEventListener("click", () => {
+    setActionMode("chain");
+    if (state.chainSteps.length === 0) {
+      state.chainSteps.push(createDefaultCommandStep());
+      renderChainSteps();
+    }
+  });
+
+  el.btnAddChainStep.addEventListener("click", () => {
+    state.chainSteps.push(createDefaultCommandStep());
+    renderChainSteps();
+  });
+
   // Action form submit
   el.actionForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1129,7 +1448,19 @@ function bindEvents() {
       env_vars: envVars,
       status_cmd: el.actionStatusCmd.value.trim() || null,
       is_one_shot: el.actionOneShot.checked,
+      steps: null,
     };
+
+    if (state.actionMode === "chain") {
+      const validation = collectValidatedChainSteps();
+      if (validation.error) {
+        showToast(validation.error, "error");
+        return;
+      }
+      payload.steps = validation.steps;
+      // Backend generates a concise summary start_cmd automatically for chains.
+      payload.start_cmd = "";
+    }
 
     try {
       if (id) {
@@ -1315,6 +1646,16 @@ async function init() {
     openConfirmModal,
   });
   await networkController.init();
+
+  yamlModalController = createYamlModalController({
+    apiRequest,
+    showToast,
+    openModal,
+    closeModal,
+    openConfirmModal,
+    onBoardChanged: () => loadSections(),
+  });
+  await yamlModalController.init();
 
   chatController = createChatController({
     apiRequest,

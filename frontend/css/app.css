@@ -650,6 +650,13 @@ input[type="checkbox"] {
   background: rgba(245, 158, 11, 0.08);
 }
 
+.badge-chain {
+  color: #67e8f9;
+  border-color: rgba(6, 182, 212, 0.42);
+  background: rgba(6, 182, 212, 0.12);
+  font-family: var(--font-mono);
+}
+
 .action-cmd {
   margin-top: 2px;
   font-family: var(--font-mono);
@@ -2473,6 +2480,297 @@ input[type="checkbox"] {
   background: rgba(245, 158, 11, 0.14);
 }
 
+/* Hybrid Action Mode Toggle & Sequential Chain Builder */
+.field-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.mode-toggle {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  width: 100%;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-base);
+  gap: 2px;
+}
+
+.mode-toggle-btn {
+  padding: 6px 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.mode-toggle-btn:hover {
+  color: var(--text-primary);
+}
+
+.mode-toggle-btn.is-active {
+  background: rgba(59, 130, 246, 0.2);
+  color: #bfdbfe;
+}
+
+.action-mode-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chain-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chain-steps-empty {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-base);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.chain-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-base);
+}
+
+.chain-step-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chain-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(6, 182, 212, 0.4);
+  background: rgba(6, 182, 212, 0.12);
+  color: #67e8f9;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.chain-step-type {
+  flex: 1;
+  min-width: 140px;
+  max-width: 200px;
+}
+
+.chain-step-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.chain-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* YAML Import / Export Modal */
+.yaml-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.yaml-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-base);
+}
+
+.yaml-tab {
+  padding: 4px 12px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.yaml-tab:hover {
+  color: var(--text-primary);
+}
+
+.yaml-tab.is-active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.yaml-modal-body {
+  max-height: 76vh;
+}
+
+.yaml-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.yaml-toolbar,
+.yaml-import-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yaml-mode-select-wrap {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yaml-mode-select-wrap .input {
+  width: auto;
+  min-width: 240px;
+}
+
+.yaml-code-pre {
+  margin: 0;
+  padding: 12px;
+  min-height: 220px;
+  max-height: 50vh;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-terminal);
+  color: #d6dde7;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre;
+  /* Explicitly keep exported YAML selectable for manual copy inside PyWebView. */
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
+.yaml-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-base);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.yaml-preview-stats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.yaml-stat-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.yaml-stat-pill.is-chain {
+  color: #67e8f9;
+  border-color: rgba(6, 182, 212, 0.42);
+  background: rgba(6, 182, 212, 0.12);
+}
+
+.yaml-warnings-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.yaml-warnings-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.yaml-preview-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.yaml-preview-section {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.yaml-preview-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.yaml-preview-actions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.yaml-preview-actions li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.yaml-preview-action-name {
+  color: var(--text-primary);
+}
+
 /* Toasts */
 .toast-container {
   position: fixed;
@@ -2647,13 +2945,34 @@ input[type="checkbox"] {
   .net-modal-head,
   .approvals-modal-head,
   .activity-modal-head,
+  .yaml-modal-head,
   .net-card-header {
     flex-wrap: wrap;
   }
 
-  .net-tabs {
+  .net-tabs,
+  .yaml-tabs {
     flex-wrap: wrap;
     max-width: 100%;
+  }
+
+  .yaml-mode-select-wrap {
+    margin-left: 0;
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .yaml-mode-select-wrap .input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .chain-step-type {
+    max-width: none;
+  }
+
+  .chain-step-actions {
+    margin-left: 0;
   }
 
   .net-qr-layout {

@@ -27,6 +27,7 @@
     <div class="topbar-actions">
       <button type="button" class="btn btn-secondary" id="btn-new-section">+ New Section</button>
       <button type="button" class="btn btn-primary" id="btn-import-repo">Import Repo</button>
+      <button type="button" class="btn btn-secondary" id="btn-yaml-io" aria-haspopup="dialog" aria-controls="yaml-modal">YAML</button>
       <button type="button" class="btn btn-secondary btn-approvals" id="btn-approvals" aria-haspopup="dialog" aria-controls="approvals-modal">
         <span>Approvals</span>
         <span class="approvals-badge" id="approvals-badge">0</span>
@@ -147,12 +148,28 @@
           <input type="text" id="action-name" class="input" required maxlength="120" placeholder="e.g. API Server">
         </div>
         <div class="field">
-          <label for="action-start-cmd">Start Command <span class="req">*</span></label>
-          <input type="text" id="action-start-cmd" class="input mono" required placeholder="e.g. npm run dev">
+          <span class="field-label">Execution Mode</span>
+          <div class="mode-toggle" role="group" aria-label="Action execution mode">
+            <button type="button" class="mode-toggle-btn is-active" id="action-mode-single" aria-pressed="true">Single Command</button>
+            <button type="button" class="mode-toggle-btn" id="action-mode-chain" aria-pressed="false">Sequential Chain</button>
+          </div>
         </div>
-        <div class="field">
-          <label for="action-stop-cmd">Stop Command</label>
-          <input type="text" id="action-stop-cmd" class="input mono" placeholder="Optional (default kills process tree)">
+        <div id="action-single-fields" class="action-mode-panel">
+          <div class="field">
+            <label for="action-start-cmd">Start Command <span class="req">*</span></label>
+            <input type="text" id="action-start-cmd" class="input mono" required placeholder="e.g. npm run dev">
+          </div>
+          <div class="field">
+            <label for="action-stop-cmd">Stop Command</label>
+            <input type="text" id="action-stop-cmd" class="input mono" placeholder="Optional (default kills process tree)">
+          </div>
+        </div>
+        <div id="action-chain-fields" class="action-mode-panel hidden">
+          <p class="field-hint">Steps run sequentially in order. Stops immediately if any step exits non-zero; if the final step stays running, click Off to stop it.</p>
+          <div id="action-chain-steps-list" class="chain-steps-list"></div>
+          <div>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-add-chain-step">+ Add Step</button>
+          </div>
         </div>
         <div class="field">
           <label for="action-cwd">Working Directory <span class="req">*</span></label>
@@ -653,6 +670,58 @@
             </div>
 
             <div id="tunnel-error-box" class="net-callout net-callout-err hidden" role="alert"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="yaml-modal" role="dialog" aria-modal="true" aria-labelledby="yaml-modal-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="yaml-modal-head">
+          <h2 id="yaml-modal-title">Import / Export actions.yaml</h2>
+          <div class="yaml-tabs" role="tablist" aria-label="YAML import and export tabs">
+            <button type="button" role="tab" class="yaml-tab is-active" id="yaml-tab-export" aria-selected="true" aria-controls="yaml-panel-export">Export</button>
+            <button type="button" role="tab" class="yaml-tab" id="yaml-tab-import" aria-selected="false" aria-controls="yaml-panel-import">Import</button>
+          </div>
+        </div>
+        <button type="button" class="btn-icon" data-close-modal="yaml-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body yaml-modal-body">
+        <section id="yaml-panel-export" class="yaml-panel" role="tabpanel" aria-labelledby="yaml-tab-export">
+          <div class="net-callout net-callout-security" role="note">
+            Exports Sections, Actions, and Sequential Chains cleanly &mdash; API keys, tokens, and passwords are never included.
+          </div>
+          <div class="yaml-toolbar">
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-yaml-refresh">Refresh</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-yaml-copy">Copy YAML</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-yaml-download">Download actions.yaml</button>
+          </div>
+          <pre id="yaml-export-preview" class="mono yaml-code-pre"></pre>
+        </section>
+
+        <section id="yaml-panel-import" class="yaml-panel hidden" role="tabpanel" aria-labelledby="yaml-tab-import">
+          <div class="yaml-import-toolbar">
+            <input type="file" id="yaml-file-input" accept=".yaml,.yml,text/yaml,text/plain" class="hidden">
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-yaml-load-file">Load .yaml File…</button>
+            <div class="yaml-mode-select-wrap">
+              <label for="yaml-import-mode" class="meta-label">Mode</label>
+              <select id="yaml-import-mode" class="input input-compact">
+                <option value="merge" selected>Merge (keep existing sections)</option>
+                <option value="replace">Replace (wipe current board and replace)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <textarea id="yaml-import-input" class="input mono textarea" rows="10" placeholder="Paste actions.yaml content here or load a .yaml file…"></textarea>
+          </div>
+          <div id="yaml-error-box" class="net-callout net-callout-err hidden" role="alert"></div>
+          <div id="yaml-preview-box" class="yaml-preview-box hidden"></div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-close-modal="yaml-modal">Cancel</button>
+            <button type="button" class="btn btn-secondary" id="btn-yaml-preview">Preview</button>
+            <button type="button" class="btn btn-primary" id="btn-yaml-import">Import YAML</button>
           </div>
         </section>
       </div>
