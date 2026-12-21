@@ -685,5 +685,10 @@ def build_stdio_mcp_server(
     return mcp_server
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Run the standalone stdio MCP server entrypoint."""
     build_stdio_mcp_server().run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

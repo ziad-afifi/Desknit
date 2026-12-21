@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tether"
-version = "0.1.0"
+version = "1.0.0"
 description = "Local Control Center & Ops Worker for Ubuntu and Windows Desktop"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,6 +20,10 @@ dependencies = [
     "mcp>=2.0,<3",
     "qrcode>=7.4",
 ]
+
+[project.scripts]
+tether = "backend.main:main"
+tether-mcp = "backend.mcp_server:main"
 
 [project.optional-dependencies]
 dev = [
