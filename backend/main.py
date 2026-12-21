@@ -90,7 +90,7 @@ def create_app(
         adapter = os_adapter if os_adapter is not None else get_os_adapter()
         db = Database(db_path if db_path is not None else get_db_path())
         db.init_db()
-        pm = ProcessManager(os_adapter=adapter)
+        pm = ProcessManager(os_adapter=adapter, action_resolver=db.get_action)
         secrets_store = SecretsStore(secrets_path=secrets_path)
         token_manager = TokenManager(secrets_store)
         token_manager.ensure_tokens()

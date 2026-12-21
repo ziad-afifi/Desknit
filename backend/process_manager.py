@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -58,6 +59,73 @@ class _ActionRuntime:
     is_one_shot: bool = False
 
 
+def _flatten_chain_steps(
+    action: dict[str, Any],
+    resolver: Callable[[int], dict[str, Any] | None] | None,
+    visited: set[int],
+) -> list[dict[str, Any]]:
+    """Recursively expand hybrid chain steps into runnable commands while detecting cycles."""
+    action_id = int(action["id"])
+    # Branch-local visited set detects true cycles without rejecting diamond DAG reuse.
+    next_visited = visited | {action_id}
+    base_cwd = Path(action["cwd"])
+    base_env = action.get("env_vars") if isinstance(action.get("env_vars"), dict) else {}
+
+    flattened: list[dict[str, Any]] = []
+    for step in action.get("steps") or []:
+        step_type = step.get("type")
+        if step_type == "command":
+            step_cwd = Path(step["cwd"]) if step.get("cwd") else base_cwd
+            step_env = step.get("env_vars") if isinstance(step.get("env_vars"), dict) else {}
+            flattened.append(
+                {
+                    "label": step.get("label") or step["command"],
+                    "command": step["command"],
+                    "cwd": step_cwd,
+                    "stop_cmd": None,
+                    "env_vars": {**base_env, **step_env},
+                    "is_one_shot": True,
+                }
+            )
+        elif step_type == "action":
+            ref_id = int(step["action_id"])
+            if ref_id in next_visited:
+                raise ValueError("Circular action reference detected in chain")
+            if resolver is None:
+                raise ValueError(
+                    f"Referenced action {ref_id} cannot be resolved (no action_resolver configured)"
+                )
+            ref_action = resolver(ref_id)
+            if ref_action is None:
+                raise ValueError(f"Referenced action {ref_id} not found")
+            if ref_action.get("steps"):
+                flattened.extend(_flatten_chain_steps(ref_action, resolver, next_visited))
+            else:
+                ref_stop = ref_action.get("stop_cmd")
+                ref_env = (
+                    dict(ref_action["env_vars"])
+                    if isinstance(ref_action.get("env_vars"), dict)
+                    else {}
+                )
+                flattened.append(
+                    {
+                        "label": ref_action["name"],
+                        "command": ref_action["start_cmd"],
+                        "cwd": Path(ref_action["cwd"]),
+                        "stop_cmd": (
+                            ref_stop.strip()
+                            if isinstance(ref_stop, str) and ref_stop.strip()
+                            else None
+                        ),
+                        "env_vars": ref_env,
+                        "is_one_shot": bool(ref_action.get("is_one_shot", False)),
+                    }
+                )
+        else:
+            raise ValueError(f"Invalid chain step type: {step_type!r}")
+    return flattened
+
+
 class ProcessManager:
     """Manage action subprocesses, ring-buffered logs, and subscriber queues."""
 
@@ -66,10 +134,13 @@ class ProcessManager:
         os_adapter: OSAdapter | None = None,
         max_buffer_lines: int = RING_BUFFER_MAX_LINES,
         stop_timeout: float = PROCESS_STOP_TIMEOUT_SEC,
+        *,
+        action_resolver: Callable[[int], dict[str, Any] | None] | None = None,
     ) -> None:
         self.os_adapter: OSAdapter = os_adapter if os_adapter is not None else get_os_adapter()
         self.max_buffer_lines = max_buffer_lines
         self.stop_timeout = stop_timeout
+        self._action_resolver = action_resolver
         self._runtimes: dict[int, _ActionRuntime] = {}
         self._log_subscribers: dict[int, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._status_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -235,14 +306,149 @@ class ProcessManager:
         )
         self._broadcast_status(action_id)
 
+    async def _run_chain(
+        self,
+        action_id: int,
+        steps: list[dict[str, Any]],
+        action: dict[str, Any],
+    ) -> None:
+        """Execute flattened chain steps sequentially, stopping on first error or stop request."""
+        runtime = self._get_or_create_runtime(action_id)
+        total = len(steps)
+
+        for idx, step in enumerate(steps, start=1):
+            if runtime.stop_requested:
+                break
+
+            self._append_log(
+                action_id,
+                "system",
+                f"=== [Step {idx}/{total}] {step['label']} ===",
+            )
+            try:
+                proc = await self.os_adapter.spawn_process(
+                    step["command"],
+                    step["cwd"],
+                    env=step["env_vars"],
+                )
+            except Exception as exc:
+                runtime.process = None
+                runtime.pid = None
+                runtime.reader_tasks = []
+                runtime.ended_at = _utc_now_iso()
+                runtime.state = ActionState.ERROR
+                self._append_log(
+                    action_id,
+                    "system",
+                    f"=== [Step {idx}/{total} FAILED to start: {exc}] Chain stopped ===",
+                )
+                self._broadcast_status(action_id)
+                return
+
+            # Attach current step metadata so live PID and stop_action target the active step.
+            runtime.process = proc
+            runtime.pid = proc.pid
+            runtime.cwd = step["cwd"]
+            runtime.stop_cmd = step["stop_cmd"]
+            runtime.env_vars = step["env_vars"]
+            self._broadcast_status(action_id)
+
+            reader_tasks: list[asyncio.Task[None]] = []
+            if proc.stdout is not None:
+                reader_tasks.append(
+                    asyncio.create_task(self._read_stream(action_id, "stdout", proc.stdout))
+                )
+            if proc.stderr is not None:
+                reader_tasks.append(
+                    asyncio.create_task(self._read_stream(action_id, "stderr", proc.stderr))
+                )
+            runtime.reader_tasks = reader_tasks
+
+            if reader_tasks:
+                await asyncio.gather(*reader_tasks, return_exceptions=True)
+            returncode = await proc.wait()
+
+            runtime.reader_tasks = []
+            runtime.process = None
+            runtime.pid = None
+
+            if runtime.stop_requested:
+                break
+
+            if returncode != 0:
+                self._append_log(
+                    action_id,
+                    "system",
+                    f"=== [Step {idx}/{total} FAILED (exit {returncode})] Chain stopped ===",
+                )
+                runtime.state = ActionState.ERROR
+                runtime.returncode = returncode
+                runtime.ended_at = _utc_now_iso()
+                self._broadcast_status(action_id)
+                return
+
+        if runtime.stop_requested:
+            runtime.state = ActionState.STOPPED
+            runtime.pid = None
+            runtime.process = None
+            runtime.ended_at = _utc_now_iso()
+            self._append_log(action_id, "system", "--- Action stopped ---")
+            self._broadcast_status(action_id)
+        else:
+            self._append_log(
+                action_id,
+                "system",
+                f"=== Chain completed ({total}/{total} steps) ===",
+            )
+            runtime.state = ActionState.SUCCESS
+            runtime.returncode = 0
+            runtime.pid = None
+            runtime.process = None
+            runtime.ended_at = _utc_now_iso()
+            self._broadcast_status(action_id)
+
     async def start_action(self, action: dict[str, Any]) -> dict[str, Any]:
-        """Spawn an action process and start streaming its output."""
+        """Spawn an action process (or hybrid sequential chain) and start streaming its output."""
         action_id = int(action["id"])
         runtime = self._get_or_create_runtime(action_id)
 
         async with runtime.lock:
             if runtime.state.value in _ACTIVE_STATES:
                 raise ActionAlreadyRunningError(f"Action {action_id} is already running")
+
+            steps = action.get("steps")
+            if isinstance(steps, list) and len(steps) > 0:
+                try:
+                    resolved_steps = _flatten_chain_steps(action, self._action_resolver, set())
+                    for step in resolved_steps:
+                        if not step["cwd"].is_dir():
+                            raise FileNotFoundError(
+                                f"Working directory does not exist: {step['cwd']}"
+                            )
+                except (ValueError, FileNotFoundError) as exc:
+                    runtime.state = ActionState.ERROR
+                    runtime.pid = None
+                    runtime.process = None
+                    runtime.returncode = None
+                    runtime.ended_at = _utc_now_iso()
+                    self._append_log(action_id, "system", f"--- Chain error: {exc} ---")
+                    self._broadcast_status(action_id)
+                    return self.get_status(action_id)
+
+                runtime.stop_requested = False
+                runtime.returncode = None
+                runtime.started_at = _utc_now_iso()
+                runtime.ended_at = None
+                runtime.pid = None
+                runtime.process = None
+                runtime.stop_cmd = None
+                runtime.is_one_shot = True
+                runtime.state = ActionState.RUNNING
+                self._broadcast_status(action_id)
+                runtime.waiter_task = asyncio.create_task(
+                    self._run_chain(action_id, resolved_steps, action)
+                )
+                return self.get_status(action_id)
 
             cwd = Path(action["cwd"])
             if not cwd.is_dir():
@@ -320,10 +526,11 @@ class ProcessManager:
             return self.get_status(action_id)
 
         async with runtime.lock:
-            proc = runtime.process
-            if proc is None or runtime.state.value not in _ACTIVE_STATES:
+            # Check state (not proc) so stop_action works even in the gap between chain steps.
+            if runtime.state.value not in _ACTIVE_STATES:
                 return self.get_status(action_id)
 
+            proc = runtime.process
             runtime.stop_requested = True
             self._append_log(action_id, "system", "--- Stopping action ---")
 
@@ -331,27 +538,34 @@ class ProcessManager:
             cwd = runtime.cwd
             env_vars = runtime.env_vars
 
-            if stop_cmd and cwd is not None:
-                stop_proc: asyncio.subprocess.Process | None = None
-                try:
-                    stop_proc = await self.os_adapter.spawn_process(stop_cmd, cwd, env_vars)
-                    await asyncio.wait_for(
-                        asyncio.gather(stop_proc.wait(), proc.wait()),
-                        timeout=self.stop_timeout,
-                    )
-                except Exception:
-                    if stop_proc is not None and stop_proc.returncode is None:
-                        await self.os_adapter.kill_process_tree(
-                            stop_proc,
+            if proc is not None:
+                if stop_cmd and cwd is not None:
+                    stop_proc: asyncio.subprocess.Process | None = None
+                    try:
+                        stop_proc = await self.os_adapter.spawn_process(stop_cmd, cwd, env_vars)
+                        await asyncio.wait_for(
+                            asyncio.gather(stop_proc.wait(), proc.wait()),
                             timeout=self.stop_timeout,
                         )
-                    if proc.returncode is None:
-                        await self.os_adapter.kill_process_tree(proc, timeout=self.stop_timeout)
+                    except Exception:
+                        if stop_proc is not None and stop_proc.returncode is None:
+                            await self.os_adapter.kill_process_tree(
+                                stop_proc,
+                                timeout=self.stop_timeout,
+                            )
+                        if proc.returncode is None:
+                            await self.os_adapter.kill_process_tree(
+                                proc,
+                                timeout=self.stop_timeout,
+                            )
+                    else:
+                        if proc.returncode is None:
+                            await self.os_adapter.kill_process_tree(
+                                proc,
+                                timeout=self.stop_timeout,
+                            )
                 else:
-                    if proc.returncode is None:
-                        await self.os_adapter.kill_process_tree(proc, timeout=self.stop_timeout)
-            else:
-                await self.os_adapter.kill_process_tree(proc, timeout=self.stop_timeout)
+                    await self.os_adapter.kill_process_tree(proc, timeout=self.stop_timeout)
 
             waiter_task = runtime.waiter_task
             if waiter_task is not None and not waiter_task.done():

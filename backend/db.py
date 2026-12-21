@@ -282,6 +282,77 @@ def _row_to_lan_session(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _validate_steps(steps: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Validate and normalize hybrid chain steps; return None for single-command actions."""
+    if steps is None or (isinstance(steps, list) and len(steps) == 0):
+        return None
+    if not isinstance(steps, list):
+        raise ValueError("steps must be a list of step objects or None")
+
+    normalized: list[dict[str, Any]] = []
+    for idx, item in enumerate(steps):
+        if not isinstance(item, dict):
+            raise ValueError(f"step[{idx}] must be an object")
+        step_type = item.get("type")
+        if step_type == "action":
+            action_id = item.get("action_id")
+            # Reject booleans explicitly because isinstance(True, int) is True in Python.
+            if isinstance(action_id, bool) or not isinstance(action_id, int) or action_id <= 0:
+                raise ValueError(f"step[{idx}].action_id must be a positive integer")
+            normalized.append({"type": "action", "action_id": int(action_id)})
+        elif step_type == "command":
+            command = item.get("command")
+            if not isinstance(command, str) or not command.strip():
+                raise ValueError(f"step[{idx}].command must be a non-empty string")
+            raw_label = item.get("label", "")
+            if raw_label is None:
+                label = ""
+            elif isinstance(raw_label, str):
+                label = raw_label
+            else:
+                raise ValueError(f"step[{idx}].label must be a string")
+            raw_cwd = item.get("cwd")
+            if raw_cwd is None:
+                clean_cwd: str | None = None
+            elif isinstance(raw_cwd, str):
+                clean_cwd = raw_cwd.strip() or None
+            else:
+                raise ValueError(f"step[{idx}].cwd must be a string or None")
+            raw_env = item.get("env_vars")
+            if raw_env is None:
+                clean_env: dict[str, str] = {}
+            elif isinstance(raw_env, dict):
+                clean_env = {str(k): str(v) for k, v in raw_env.items()}
+            else:
+                raise ValueError(f"step[{idx}].env_vars must be a dictionary of strings")
+            normalized.append(
+                {
+                    "type": "command",
+                    "label": label,
+                    "command": command.strip(),
+                    "cwd": clean_cwd,
+                    "env_vars": clean_env,
+                }
+            )
+        else:
+            raise ValueError(
+                f"step[{idx}].type must be 'action' or 'command', got {step_type!r}"
+            )
+    return normalized
+
+
+def _deserialize_steps(raw: str | None) -> list[dict[str, Any]] | None:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, list) or len(parsed) == 0:
+        return None
+    return parsed
+
+
 def _row_to_action(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": int(row["id"]),
@@ -295,6 +366,7 @@ def _row_to_action(row: sqlite3.Row) -> dict[str, Any]:
         "status_cmd": row["status_cmd"],
         "is_one_shot": bool(row["is_one_shot"]),
         "sort_order": int(row["sort_order"]),
+        "steps": _deserialize_steps(row["steps_json"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -509,6 +581,18 @@ class Database:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (4, _utc_now_iso()),
+                )
+            if 5 not in applied:
+                # Guard ALTER TABLE idempotently in case steps_json already exists.
+                columns = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(actions)").fetchall()
+                }
+                if "steps_json" not in columns:
+                    conn.execute("ALTER TABLE actions ADD COLUMN steps_json TEXT;")
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (5, _utc_now_iso()),
                 )
 
             self._seed_demo_if_needed(conn)
@@ -726,9 +810,20 @@ class Database:
         status_cmd: str | None = None,
         is_one_shot: bool = False,
         sort_order: int | None = None,
+        steps: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         clean_name = _require_non_empty(name, "name")
-        clean_start_cmd = _require_non_empty(start_cmd, "start_cmd")
+        clean_steps = _validate_steps(steps)
+        if clean_steps is not None:
+            # Auto-fill summary for NOT NULL start_cmd when callers omit it for a chain.
+            if isinstance(start_cmd, str) and start_cmd.strip():
+                clean_start_cmd = start_cmd.strip()
+            else:
+                clean_start_cmd = f"Chain ({len(clean_steps)} steps)"
+            steps_json: str | None = json.dumps(clean_steps)
+        else:
+            clean_start_cmd = _require_non_empty(start_cmd, "start_cmd")
+            steps_json = None
         clean_cwd = _require_non_empty(cwd, "cwd")
         clean_category = _validate_category(category)
         env_json = _serialize_env_vars(env_vars)
@@ -746,9 +841,10 @@ class Database:
                 """
                 INSERT INTO actions (
                     section_id, name, category, start_cmd, stop_cmd, cwd,
-                    env_vars, status_cmd, is_one_shot, sort_order, created_at, updated_at
+                    env_vars, status_cmd, is_one_shot, sort_order, steps_json,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(section_id),
@@ -761,6 +857,7 @@ class Database:
                     status_cmd,
                     int(bool(is_one_shot)),
                     int(sort_order),
+                    steps_json,
                     now,
                     now,
                 ),
@@ -782,12 +879,32 @@ class Database:
             "status_cmd",
             "is_one_shot",
             "sort_order",
+            "steps",
         }
+        has_steps_field = "steps" in fields
+        clean_steps: list[dict[str, Any]] | None = None
+        if has_steps_field:
+            clean_steps = _validate_steps(fields["steps"])
+            if clean_steps is not None:
+                for step in clean_steps:
+                    if step["type"] == "action" and step["action_id"] == int(action_id):
+                        raise ValueError("A chain cannot reference itself")
+
         updates: dict[str, Any] = {}
         for key, value in fields.items():
             if key not in allowed:
                 continue
-            if key in {"name", "start_cmd", "cwd"}:
+            if key == "steps":
+                updates["steps_json"] = (
+                    json.dumps(clean_steps) if clean_steps is not None else None
+                )
+            elif key == "start_cmd":
+                is_blank = value is None or (isinstance(value, str) and not value.strip())
+                if clean_steps is not None and is_blank:
+                    updates[key] = f"Chain ({len(clean_steps)} steps)"
+                else:
+                    updates[key] = _require_non_empty(value, key)
+            elif key in {"name", "cwd"}:
                 updates[key] = _require_non_empty(value, key)
             elif key == "category":
                 updates[key] = _validate_category(value)
@@ -806,6 +923,9 @@ class Database:
             ).fetchone()
             if existing is None:
                 return None
+            if has_steps_field and clean_steps is None:
+                effective_start_cmd = updates.get("start_cmd", existing["start_cmd"])
+                _require_non_empty(effective_start_cmd, "start_cmd")
             if not updates:
                 return _row_to_action(existing)
             updates["updated_at"] = _utc_now_iso()

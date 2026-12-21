@@ -38,13 +38,14 @@ class SectionReorder(BaseModel):
 
 class ActionCreate(BaseModel):
     name: str
-    start_cmd: str
+    start_cmd: str = ""
     cwd: str
     category: str = "custom"
     stop_cmd: str | None = None
     env_vars: dict[str, str] = Field(default_factory=dict)
     status_cmd: str | None = None
     is_one_shot: bool = False
+    steps: list[dict[str, Any]] | None = None
 
 
 class ActionUpdate(BaseModel):
@@ -58,6 +59,7 @@ class ActionUpdate(BaseModel):
     status_cmd: str | None = None
     is_one_shot: bool | None = None
     sort_order: int | None = None
+    steps: list[dict[str, Any]] | None = None
 
 
 class RepoScanRequest(BaseModel):
@@ -233,6 +235,7 @@ async def create_action(
             env_vars=payload.env_vars,
             status_cmd=payload.status_cmd,
             is_one_shot=payload.is_one_shot,
+            steps=payload.steps,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
