@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import suppress
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from backend.config import APP_NAME
@@ -15,6 +16,12 @@ from backend.db import Database
 from backend.os_adapters import OSAdapter
 from backend.process_manager import ActionAlreadyRunningError, ProcessManager
 from backend.repo_scanner import scan_repository
+from backend.yaml_io import (
+    export_board_to_yaml,
+    find_unresolved_action_refs,
+    import_board_from_yaml,
+    parse_and_validate_yaml,
+)
 
 router = APIRouter()
 
@@ -70,6 +77,15 @@ class RepoImportRequest(BaseModel):
     name: str
     description: str = ""
     actions: list[dict[str, Any]]
+
+
+class YamlPreviewRequest(BaseModel):
+    yaml_text: str
+
+
+class YamlImportRequest(BaseModel):
+    yaml_text: str
+    mode: Literal["merge", "replace"] = "merge"
 
 
 def _get_db(request: Request) -> Database:
@@ -213,6 +229,62 @@ async def get_active_actions(request: Request) -> dict[str, Any]:
         "active_action_ids": pm.get_active_action_ids(),
         "statuses": {str(k): v for k, v in pm.get_all_statuses().items()},
     }
+
+
+@router.get("/api/actions/export.yaml", response_model=None)
+async def export_actions_yaml(
+    request: Request,
+    format: str | None = None,
+) -> Response | dict[str, str]:
+    db = _get_db(request)
+    yaml_text = export_board_to_yaml(db)
+    if format == "json":
+        return {"yaml": yaml_text, "filename": "actions.yaml"}
+    return Response(
+        content=yaml_text,
+        media_type="application/x-yaml",
+        headers={"Content-Disposition": 'attachment; filename="actions.yaml"'},
+    )
+
+
+@router.post("/api/actions/import-yaml/preview")
+async def preview_import_actions_yaml(
+    payload: YamlPreviewRequest,
+    request: Request,
+) -> dict[str, Any]:
+    db = _get_db(request)
+    try:
+        parsed = parse_and_validate_yaml(payload.yaml_text)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    warnings = find_unresolved_action_refs(parsed, db, mode="merge")
+    return {**parsed, "warnings": warnings}
+
+
+@router.post("/api/actions/import-yaml")
+async def import_actions_yaml(
+    payload: YamlImportRequest,
+    request: Request,
+) -> dict[str, Any]:
+    db = _get_db(request)
+    pm = _get_pm(request)
+    if payload.mode == "replace":
+        # Validate YAML and chain references BEFORE stopping running actions so a
+        # rejected import never interrupts live processes.
+        try:
+            parsed = parse_and_validate_yaml(payload.yaml_text)
+            unresolved = find_unresolved_action_refs(parsed, db, mode="replace")
+            if unresolved:
+                raise ValueError("; ".join(unresolved))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        action_ids = [int(action["id"]) for action in db.list_actions()]
+        if action_ids:
+            await pm.stop_many(action_ids)
+    try:
+        return import_board_from_yaml(db, payload.yaml_text, mode=payload.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post("/api/sections/{section_id}/actions", status_code=status.HTTP_201_CREATED)
