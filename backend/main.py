@@ -245,6 +245,8 @@ def _configure_linux_webview_env() -> None:
         # Prevents blank WebKitGTK windows on Wayland + NVIDIA hybrid GPUs and avoids
         # unnecessary VRAM usage, while letting users override via env.
         os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+        # Stops GTK3 overlay scrollbars from painting in a compositor layer above open modals.
+        os.environ.setdefault("GTK_OVERLAY_SCROLLING", "0")
 
 
 def run_server_headless(port: int = PORT) -> None:

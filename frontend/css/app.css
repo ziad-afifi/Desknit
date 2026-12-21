@@ -33,13 +33,8 @@
   box-sizing: border-box;
 }
 
-/* Disable native GTK3 overlay scrollbars in WebKitGTK so compositor-layer scrollbars
-   never paint above open position: fixed modals. */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
-}
-
+/* Custom WebKit scrollbars replace native GTK3 overlay scrollbars so they stay below open modals.
+   Omit scrollbar-width/scrollbar-color so WebKitGTK 2.46+ doesn't ignore ::-webkit-scrollbar and fall back to native overlays. */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
