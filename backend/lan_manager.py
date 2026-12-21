@@ -121,7 +121,7 @@ class LANAuthASGIWrapper:
 
         # Tag requests arriving on the LAN listener so loopback-only admin endpoints reject them.
         lan_scope = dict(scope)
-        lan_scope["tether_listener"] = "lan"
+        lan_scope["desknit_listener"] = "lan"
 
         if scope_type == "websocket":
             cookie_val = _parse_session_cookie(lan_scope)
@@ -239,7 +239,7 @@ class LANManager:
         _, initial_password = self.lan_auth_manager.ensure_credentials()
         wrapped_app = LANAuthASGIWrapper(self.app, self.lan_auth_manager)
         server = self._server_factory(wrapped_app, lan_ip, self.port)
-        task = asyncio.create_task(server.serve(), name=f"tether-lan-{lan_ip}:{self.port}")
+        task = asyncio.create_task(server.serve(), name=f"desknit-lan-{lan_ip}:{self.port}")
 
         self._server = server
         self._task = task

@@ -1,4 +1,4 @@
-"""SQLite database layer with migrations and CRUD for Tether sections and actions."""
+"""SQLite database layer with migrations and CRUD for Desknit sections and actions."""
 
 from __future__ import annotations
 
@@ -514,7 +514,7 @@ CREATE INDEX IF NOT EXISTS idx_lan_sessions_hash
 
 
 class Database:
-    """Thin typed wrapper around stdlib sqlite3 for Tether persistence."""
+    """Thin typed wrapper around stdlib sqlite3 for Desknit persistence."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)

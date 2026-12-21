@@ -25,10 +25,10 @@ function buildMcpConfigJson(mcpHttpUrl) {
   return JSON.stringify(
     {
       mcpServers: {
-        tether: {
+        desknit: {
           url: mcpHttpUrl || DEFAULT_MCP_HTTP_URL,
           headers: {
-            "X-Tether-Token": "<LOCAL_OR_REMOTE_TETHER_TOKEN>",
+            "X-Desknit-Token": "<LOCAL_OR_REMOTE_DESKNIT_TOKEN>",
           },
         },
       },
@@ -62,7 +62,7 @@ export function createNetworkController({
       enabled: false,
       lan_ip: null,
       lan_url: null,
-      username: "tether-admin",
+      username: "desknit-admin",
       active_sessions: 0,
       error: null,
     },
@@ -324,7 +324,7 @@ export function createNetworkController({
       el.lanUrlVal.textContent = state.lan.lan_url || "";
     }
     if (el.lanUsernameVal) {
-      el.lanUsernameVal.textContent = state.lan.username || "tether-admin";
+      el.lanUsernameVal.textContent = state.lan.username || "desknit-admin";
     }
 
     const hasQr = Boolean(enabled && state.pairing?.qr_svg);

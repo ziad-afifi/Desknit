@@ -53,7 +53,7 @@ def _make_request(
 ) -> SimpleNamespace:
     scope: dict[str, object] = {}
     if listener is not None:
-        scope["tether_listener"] = listener
+        scope["desknit_listener"] = listener
     app_state = SimpleNamespace(token_manager=token_manager)
     return SimpleNamespace(
         headers=headers or {},
@@ -64,7 +64,7 @@ def _make_request(
 
 
 def test_migration_v4_tables_and_network_settings(tmp_path: Path) -> None:
-    db_path = tmp_path / "tether.db"
+    db_path = tmp_path / "desknit.db"
     db = Database(db_path)
     db.init_db()
 
@@ -178,8 +178,8 @@ def test_token_manager_generation_permissions_masking_and_rotation(tmp_path: Pat
 
     local_token = mgr.get_token("local")
     remote_token = mgr.get_token("remote")
-    assert local_token.startswith("tth_loc_")
-    assert remote_token.startswith("tth_rem_")
+    assert local_token.startswith("dsk_loc_")
+    assert remote_token.startswith("dsk_rem_")
     assert local_token != remote_token
 
     if os.name == "posix":
@@ -188,7 +188,7 @@ def test_token_manager_generation_permissions_masking_and_rotation(tmp_path: Pat
 
     assert mgr.verify_token(local_token) == ("Local Agent", "local")
     assert mgr.verify_token(remote_token) == ("Remote Agent", "remote")
-    assert mgr.verify_token("tth_loc_wrong") is None
+    assert mgr.verify_token("dsk_loc_wrong") is None
     assert mgr.verify_token(None) is None
 
     masked = mgr.get_masked_tokens()
@@ -199,7 +199,7 @@ def test_token_manager_generation_permissions_masking_and_rotation(tmp_path: Pat
 
     rotated_local = mgr.regenerate_token("local")
     assert rotated_local != local_token
-    assert rotated_local.startswith("tth_loc_")
+    assert rotated_local.startswith("dsk_loc_")
     assert mgr.verify_token(local_token) is None
     assert mgr.verify_token(rotated_local) == ("Local Agent", "local")
     assert mgr.verify_token(remote_token) == ("Remote Agent", "remote")
@@ -223,15 +223,29 @@ def test_rbac_capabilities_and_request_authentication(tmp_path: Path) -> None:
     local_token = mgr.get_token("local")
     remote_token = mgr.get_token("remote")
 
-    # Header precedence: X-Tether-Token wins over Authorization Bearer.
+    # Header precedence: X-Desknit-Token wins over legacy X-Tether-Token and Bearer.
     req_both = _make_request(
+        headers={
+            "X-Desknit-Token": local_token,
+            "X-Tether-Token": remote_token,
+            "Authorization": f"Bearer {remote_token}",
+        },
+        token_manager=mgr,
+    )
+    assert extract_token_from_request(req_both) == local_token
+
+    # Legacy X-Tether-Token alias remains supported for v1.0 clients.
+    req_legacy = _make_request(
         headers={
             "X-Tether-Token": local_token,
             "Authorization": f"Bearer {remote_token}",
         },
         token_manager=mgr,
     )
-    assert extract_token_from_request(req_both) == local_token
+    assert extract_token_from_request(req_legacy) == local_token
+    legacy_ctx = authenticate_agent_request(req_legacy, required_capability="run_action")
+    assert legacy_ctx.identity == "Local Agent"
+    assert legacy_ctx.scope == "local"
 
     req_bearer = _make_request(
         headers={"Authorization": f"Bearer {remote_token}"},
@@ -255,7 +269,7 @@ def test_rbac_capabilities_and_request_authentication(tmp_path: Path) -> None:
 
     # Remote tunnel listener must reject local tokens even if valid.
     req_local_on_remote = _make_request(
-        headers={"X-Tether-Token": local_token},
+        headers={"X-Desknit-Token": local_token},
         listener="remote",
         token_manager=mgr,
     )
@@ -286,12 +300,12 @@ def test_lan_auth_hashing_rate_limit_otp_qr_and_sessions(tmp_path: Path) -> None
     lan = LANAuthManager(db, store, clock=clock)
 
     username, plaintext_pw = lan.ensure_credentials()
-    assert username == "tether-admin"
+    assert username == "desknit-admin"
     assert plaintext_pw is not None
 
     # Subsequent calls never return the plaintext password again.
     username_again, plaintext_again = lan.ensure_credentials()
-    assert username_again == "tether-admin"
+    assert username_again == "desknit-admin"
     assert plaintext_again is None
 
     # Plaintext password must never appear in secrets.json.
@@ -352,8 +366,41 @@ def test_lan_auth_hashing_rate_limit_otp_qr_and_sessions(tmp_path: Path) -> None
     # Regenerating credentials revokes remaining sessions and clears active OTPs.
     pending_otp = lan.create_pairing_code("http://192.168.1.5:7740")
     new_user, new_pw = lan.regenerate_credentials()
-    assert new_user == "tether-admin"
+    assert new_user == "desknit-admin"
     assert new_pw != plaintext_pw
     assert lan.validate_session(raw2) is None
     assert lan.consume_pairing_code(pending_otp["code"]) is False
     assert lan.verify_login(new_user, new_pw, "192.168.1.10") == (True, False)
+
+
+def test_migrate_legacy_tether_dir_copies_and_preserves_backup(tmp_path: Path) -> None:
+    from backend.config import migrate_legacy_tether_dir
+
+    legacy_dir = tmp_path / "tether"
+    target_dir = tmp_path / "desknit"
+    legacy_dir.mkdir()
+    (legacy_dir / "tether.db").write_bytes(b"sqlite-main")
+    (legacy_dir / "tether.db-wal").write_bytes(b"sqlite-wal")
+    (legacy_dir / "tether.db-shm").write_bytes(b"sqlite-shm")
+    (legacy_dir / "secrets.json").write_text('{"local_api_token": "tth_loc_old"}', "utf-8")
+
+    migrated = migrate_legacy_tether_dir(target_dir, legacy_dir)
+    assert migrated is True
+
+    # Database artifacts renamed cleanly; legacy dir stays intact as backup.
+    assert (target_dir / "desknit.db").read_bytes() == b"sqlite-main"
+    assert (target_dir / "desknit.db-wal").read_bytes() == b"sqlite-wal"
+    assert (target_dir / "desknit.db-shm").read_bytes() == b"sqlite-shm"
+    assert (target_dir / "secrets.json").read_text("utf-8") == '{"local_api_token": "tth_loc_old"}'
+    assert (legacy_dir / "tether.db").is_file()
+    assert (legacy_dir / "secrets.json").is_file()
+
+    if os.name == "posix":
+        assert stat.S_IMODE(target_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE((target_dir / "secrets.json").stat().st_mode) == 0o600
+
+    # Existing desknit dir must never be overwritten by a second migration call.
+    (target_dir / "desknit.db").write_bytes(b"fresh-desknit")
+    (legacy_dir / "tether.db").write_bytes(b"modified-legacy")
+    assert migrate_legacy_tether_dir(target_dir, legacy_dir) is False
+    assert (target_dir / "desknit.db").read_bytes() == b"fresh-desknit"

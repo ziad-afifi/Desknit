@@ -1,4 +1,4 @@
-"""REST and WebSocket routes for Tether sections, actions, logs, telemetry, and repo import."""
+"""REST and WebSocket routes for Desknit sections, actions, logs, telemetry, and repo import."""
 
 from __future__ import annotations
 

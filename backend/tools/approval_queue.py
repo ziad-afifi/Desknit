@@ -178,7 +178,7 @@ def _pending_response(row: dict[str, Any]) -> dict[str, Any]:
         "status": "pending_approval",
         "approval_id": row["id"],
         "approval": row,
-        "message": "Queued for user approval in Tether UI. Not executed yet.",
+        "message": "Queued for user approval in Desknit UI. Not executed yet.",
     }
 
 
@@ -374,7 +374,7 @@ class ApprovalQueue:
         row = self.db.create_approval_request(
             tool_name="run_root_helper",
             arguments={"action": action, "reason": clean_reason},
-            summary=f"tether-root-helper {action}",
+            summary=f"desknit-root-helper {action}",
             reason=clean_reason,
             risk_level="high",
             requires_sudo=True,
@@ -397,7 +397,7 @@ class ApprovalQueue:
                 "output": "",
                 "error": (
                     f"Root helper not installed at {self.helper_path}. "
-                    "See scripts/tether.sudoers.example."
+                    "See scripts/desknit.sudoers.example."
                 ),
             }
 

@@ -1,4 +1,4 @@
-"""Authentication, RBAC, and LAN session primitives for Tether."""
+"""Authentication, RBAC, and LAN session primitives for Desknit."""
 
 from __future__ import annotations
 
@@ -29,12 +29,12 @@ from backend.secrets_store import SecretsStore, mask_secret
 
 _LOCAL_TOKEN_KEY = "local_api_token"
 _REMOTE_TOKEN_KEY = "remote_api_token"
-_LOCAL_TOKEN_PREFIX = "tth_loc_"
-_REMOTE_TOKEN_PREFIX = "tth_rem_"
+_LOCAL_TOKEN_PREFIX = "dsk_loc_"
+_REMOTE_TOKEN_PREFIX = "dsk_rem_"
 
 _LAN_USERNAME_KEY = "lan_username"
 _LAN_PASSWORD_HASH_KEY = "lan_password_hash"
-_DEFAULT_LAN_USERNAME = "tether-admin"
+_DEFAULT_LAN_USERNAME = "desknit-admin"
 _MAX_ACTIVE_PAIRING_CODES = 5
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "testclient"})
 
@@ -166,8 +166,9 @@ class TokenManager:
 
 
 def extract_token_from_request(request: Request) -> str | None:
-    """Extract an API token from X-Tether-Token first, then Authorization: Bearer."""
-    header_token = request.headers.get("X-Tether-Token")
+    """Extract an API token from X-Desknit-Token, legacy X-Tether-Token, or Bearer header."""
+    # Check primary header first; keep X-Tether-Token alias so v1.0 scripts continue working.
+    header_token = request.headers.get("X-Desknit-Token") or request.headers.get("X-Tether-Token")
     if header_token and header_token.strip():
         return header_token.strip()
 
@@ -189,16 +190,17 @@ def authenticate_agent_request(
     """Validate an agent request token and enforce listener and capability RBAC."""
     token_manager: TokenManager | None = getattr(request.app.state, "token_manager", None)
     if token_manager is None:
-        raise HTTPException(status_code=401, detail="Invalid or missing Tether API token")
+        raise HTTPException(status_code=401, detail="Invalid or missing Desknit API token")
 
     raw_token = extract_token_from_request(request)
     verified = token_manager.verify_token(raw_token)
     if verified is None:
-        raise HTTPException(status_code=401, detail="Invalid or missing Tether API token")
+        raise HTTPException(status_code=401, detail="Invalid or missing Desknit API token")
 
     identity, scope = verified
+    listener = request.scope.get("desknit_listener") or request.scope.get("tether_listener")
     # The isolated remote tunnel listener must never accept a privileged local token.
-    if request.scope.get("tether_listener") == "remote" and scope != "remote":
+    if listener == "remote" and scope != "remote":
         raise HTTPException(
             status_code=403,
             detail="Remote tunnel listener accepts only remote API tokens",
@@ -225,12 +227,12 @@ def authenticate_agent_request(
 
 def require_loopback_desktop(request: Request) -> None:
     """Reject requests arriving from non-loopback hosts or secondary LAN/remote listeners."""
-    listener = request.scope.get("tether_listener")
+    listener = request.scope.get("desknit_listener") or request.scope.get("tether_listener")
     client_host = _client_ip_from_request(request)
     if listener in {"lan", "remote"} or client_host not in _LOOPBACK_HOSTS:
         raise HTTPException(
             status_code=403,
-            detail="This endpoint is restricted to the local Tether desktop app",
+            detail="This endpoint is restricted to the local Desknit desktop app",
         )
 
 

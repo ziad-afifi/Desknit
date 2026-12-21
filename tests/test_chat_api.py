@@ -1,4 +1,4 @@
-"""Integration tests for Tether Phase 2 chat, pinned memory, and LLM settings API."""
+"""Integration tests for Desknit Phase 2 chat, pinned memory, and LLM settings API."""
 
 from __future__ import annotations
 
@@ -164,7 +164,7 @@ def test_chat_send_executes_tool_call_and_persists_history(tmp_path: Path) -> No
             return httpx.Response(
                 200,
                 json={
-                    "model": "tether-worker",
+                    "model": "desknit-worker",
                     "message": {
                         "role": "assistant",
                         "content": "",
@@ -180,7 +180,7 @@ def test_chat_send_executes_tool_call_and_persists_history(tmp_path: Path) -> No
         return httpx.Response(
             200,
             json={
-                "model": "tether-worker",
+                "model": "desknit-worker",
                 "message": {
                     "role": "assistant",
                     "content": "System health checked successfully.",
@@ -222,7 +222,7 @@ def test_pin_unpin_limit_and_clear_chat_messages(tmp_path: Path) -> None:
             return httpx.Response(
                 200,
                 json={
-                    "model": "tether-worker",
+                    "model": "desknit-worker",
                     "message": {"role": "assistant", "content": "Ack."},
                 },
             )

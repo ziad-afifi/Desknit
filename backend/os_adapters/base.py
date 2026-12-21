@@ -39,11 +39,11 @@ class TelemetrySnapshot:
 
 
 class OSAdapter(ABC):
-    """Platform-specific operations required by Tether core modules."""
+    """Platform-specific operations required by Desknit core modules."""
 
     @abstractmethod
     def config_dir(self) -> Path:
-        """Return the OS-appropriate configuration directory for Tether."""
+        """Return the OS-appropriate configuration directory for Desknit."""
 
     @abstractmethod
     def default_shell(self) -> list[str]:

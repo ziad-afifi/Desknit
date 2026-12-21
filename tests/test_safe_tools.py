@@ -43,7 +43,7 @@ def tool_env(tmp_path: Path):
     outside_dir.mkdir()
     (outside_dir / "secret.txt").write_text("do-not-read", encoding="utf-8")
 
-    db_path = tmp_path / "tether.db"
+    db_path = tmp_path / "desknit.db"
     secrets_path = tmp_path / "secrets.json"
     secrets_path.write_text('{"api_key": "super-secret"}', encoding="utf-8")
     tldr_dir = tmp_path / "tldr"
@@ -154,7 +154,7 @@ def test_sandboxing_blocks_escapes_and_sensitive_files(tool_env) -> None:
     with pytest.raises(PermissionError):
         executor.read_file("/etc/passwd")
 
-    # Even if tmp_path itself is added to allowed_roots, sensitive Tether files stay blocked
+    # Even if tmp_path itself is added to allowed_roots, sensitive Desknit files stay blocked
     tool_env["db"].update_llm_settings({"allowed_roots": [str(tool_env["tmp_path"])]})
     with pytest.raises(PermissionError):
         executor.read_file(str(tool_env["secrets_path"]))

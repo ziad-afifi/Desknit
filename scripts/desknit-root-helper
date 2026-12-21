@@ -36,7 +36,7 @@ case "$ACTION" in
     ;;
 
   *)
-    echo "DENIED: action '$ACTION' is not in tether-root-helper allowlist." >&2
+    echo "DENIED: action '$ACTION' is not in desknit-root-helper allowlist." >&2
     exit 126
     ;;
 esac

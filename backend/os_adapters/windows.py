@@ -19,7 +19,7 @@ class WindowsAdapter(OSAdapter):
 
     def config_dir(self) -> Path:
         appdata = os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))
-        return Path(appdata) / "tether"
+        return Path(appdata) / "desknit"
 
     def default_shell(self) -> list[str]:
         return ["cmd", "/c"]

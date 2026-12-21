@@ -1,4 +1,4 @@
-"""Owner-only JSON secrets store for Tether API keys and local tokens."""
+"""Owner-only JSON secrets store for Desknit API keys and local tokens."""
 
 from __future__ import annotations
 

@@ -75,7 +75,7 @@ def test_missing_and_invalid_token_rejected_and_audited(tmp_path: Path) -> None:
             r_missing = fn(path, **kwargs)
             assert r_missing.status_code == 401
 
-            r_bad = fn(path, headers={"X-Tether-Token": "tth_loc_invalid"}, **kwargs)
+            r_bad = fn(path, headers={"X-Desknit-Token": "dsk_loc_invalid"}, **kwargs)
             assert r_bad.status_code == 401
 
         audit = client.get("/api/audit", params={"status": "denied"}).json()["logs"]
@@ -83,14 +83,19 @@ def test_missing_and_invalid_token_rejected_and_audited(tmp_path: Path) -> None:
         assert all(row["status"] == "denied" for row in audit)
 
 
-def test_x_tether_token_and_bearer_header_both_work(tmp_path: Path) -> None:
+def test_x_desknit_token_and_bearer_header_both_work(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         loc, rem = _get_tokens(client)
 
-        r1 = client.get("/api/v1/agent/health", headers={"X-Tether-Token": loc})
+        r1 = client.get("/api/v1/agent/health", headers={"X-Desknit-Token": loc})
         assert r1.status_code == 200
         assert r1.json()["ok"] is True
         assert r1.headers.get("cache-control") == "no-store"
+
+        # Deprecated X-Tether-Token alias remains accepted for existing v1.0 clients.
+        r_legacy = client.get("/api/v1/agent/health", headers={"X-Tether-Token": loc})
+        assert r_legacy.status_code == 200
+        assert r_legacy.json()["ok"] is True
 
         r_approvals = client.get("/api/approvals")
         assert r_approvals.status_code == 200
@@ -130,7 +135,7 @@ def test_llm_complete_prompt_messages_no_chat_persistence_and_lifecycle_gates(
         # IDLE + auto_wake_for_agents=False -> 503 LLM_SLEEPING for both local & remote agents.
         r_sleep_loc = client.post(
             "/api/v1/llm/complete",
-            headers={"X-Tether-Token": loc},
+            headers={"X-Desknit-Token": loc},
             json={"prompt": "ping"},
         )
         assert r_sleep_loc.status_code == 503
@@ -148,7 +153,7 @@ def test_llm_complete_prompt_messages_no_chat_persistence_and_lifecycle_gates(
         client.patch("/api/llm/settings", json={"auto_wake_for_agents": True})
         r_prompt = client.post(
             "/api/v1/llm/complete",
-            headers={"X-Tether-Token": loc},
+            headers={"X-Desknit-Token": loc},
             json={
                 "prompt": "ping",
                 "system_prompt": "Be concise.",
@@ -195,7 +200,7 @@ def test_llm_complete_prompt_messages_no_chat_persistence_and_lifecycle_gates(
         client.post("/api/llm/toggle", json={"enabled": False})
         r_off = client.post(
             "/api/v1/llm/complete",
-            headers={"X-Tether-Token": loc},
+            headers={"X-Desknit-Token": loc},
             json={"prompt": "ping"},
         )
         assert r_off.status_code == 503
@@ -230,7 +235,7 @@ def test_llm_complete_external_omits_empty_tools_and_sets_max_tokens(
         )
         resp = client.post(
             "/api/v1/llm/complete",
-            headers={"X-Tether-Token": loc},
+            headers={"X-Desknit-Token": loc},
             json={"prompt": "hi", "max_tokens": 32},
         )
         assert resp.status_code == 200
@@ -244,7 +249,7 @@ def test_local_agent_full_capabilities_and_workspace_sandbox(tmp_path: Path) -> 
     workspace = tmp_path / "ws"
     with _make_client(tmp_path) as client:
         loc, _ = _get_tokens(client)
-        headers = {"X-Tether-Token": loc}
+        headers = {"X-Desknit-Token": loc}
         action_id = _seed_workspace_and_action(client, workspace)
 
         assert client.get("/api/v1/agent/health", headers=headers).status_code == 200
@@ -414,7 +419,7 @@ def test_desktop_token_management_and_audit_filters(tmp_path: Path) -> None:
 
         old_local = client.post("/api/tokens/reveal", json={"scope": "local"}).json()["token"]
         assert client.get(
-            "/api/v1/agent/health", headers={"X-Tether-Token": old_local}
+            "/api/v1/agent/health", headers={"X-Desknit-Token": old_local}
         ).status_code == 200
 
         regen = client.post("/api/tokens/regenerate", json={"scope": "local"})
@@ -424,10 +429,10 @@ def test_desktop_token_management_and_audit_filters(tmp_path: Path) -> None:
 
         # Old token immediately stops working.
         assert client.get(
-            "/api/v1/agent/health", headers={"X-Tether-Token": old_local}
+            "/api/v1/agent/health", headers={"X-Desknit-Token": old_local}
         ).status_code == 401
         assert client.get(
-            "/api/v1/agent/health", headers={"X-Tether-Token": new_local}
+            "/api/v1/agent/health", headers={"X-Desknit-Token": new_local}
         ).status_code == 200
 
         # Plaintext token must never appear in audit logs.

@@ -82,7 +82,7 @@ def create_app(
     external_transport: httpx.AsyncBaseTransport | None = None,
     helper_path: Path | None = None,
 ) -> FastAPI:
-    """Create and configure the Tether FastAPI application."""
+    """Create and configure the Desknit FastAPI application."""
     ui_dir = Path(frontend_dir) if frontend_dir is not None else FRONTEND_DIR
     mcp_server_holder: dict[str, Any] = {}
 
@@ -176,7 +176,7 @@ def create_app(
         index_file = ui_dir / "index.html"
         if index_file.is_file():
             return FileResponse(index_file)
-        return HTMLResponse("<h1>Tether Backend Ready</h1>")
+        return HTMLResponse("<h1>Desknit Backend Ready</h1>")
 
     @fastapi_app.get("/css/{asset_path:path}")
     async def serve_css(asset_path: str) -> FileResponse:
@@ -236,7 +236,7 @@ def _wait_for_health(
         except (urllib.error.URLError, TimeoutError, OSError):
             pass
         time.sleep(_SERVER_POLL_INTERVAL_SEC)
-    raise RuntimeError(f"Timed out waiting for Tether backend at {url}")
+    raise RuntimeError(f"Timed out waiting for Desknit backend at {url}")
 
 
 def _configure_linux_webview_env() -> None:
@@ -268,7 +268,7 @@ def run_desktop(port: int = PORT, debug: bool = False) -> None:
         finally:
             loop.close()
 
-    server_thread = threading.Thread(target=_run_server, name="tether-server", daemon=True)
+    server_thread = threading.Thread(target=_run_server, name="desknit-server", daemon=True)
     server_thread.start()
 
     shutdown_lock = threading.Lock()
@@ -314,7 +314,7 @@ def run_desktop(port: int = PORT, debug: bool = False) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Tether Phase 1 local control center")
+    parser = argparse.ArgumentParser(description="Desknit local control center")
     parser.add_argument(
         "--headless",
         action="store_true",

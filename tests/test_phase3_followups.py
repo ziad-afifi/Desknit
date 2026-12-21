@@ -30,7 +30,7 @@ from backend.tools.registry import ToolRegistry
 from backend.tools.safe_tools import SafeToolExecutor
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HELPER_PATH = REPO_ROOT / "scripts" / "tether-root-helper"
+HELPER_PATH = REPO_ROOT / "scripts" / "desknit-root-helper"
 
 
 def _make_harness(
@@ -41,7 +41,7 @@ def _make_harness(
 ) -> tuple[Path, Database, ApprovalQueue, ToolRegistry, LLMManager]:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    db_path = tmp_path / "db" / "tether.db"
+    db_path = tmp_path / "db" / "desknit.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     secrets_path = db_path.parent / "secrets.json"
 
@@ -475,7 +475,7 @@ def test_chat_send_broadcasts_user_and_assistant_messages(
         events: list[dict[str, Any]] = []
         monkeypatch.setattr(app.state.process_manager, "broadcast_event", events.append)
 
-        fake = _ScriptedProvider([LLMResponse(content="Hello from Tether!")])
+        fake = _ScriptedProvider([LLMResponse(content="Hello from Desknit!")])
         monkeypatch.setattr(app.state.llm_manager, "_build_ollama_provider", lambda _s: fake)
 
         resp = client.post("/api/chat/send", json={"message": "Hi there"})

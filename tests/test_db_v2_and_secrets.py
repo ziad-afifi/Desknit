@@ -241,11 +241,11 @@ def test_secrets_store_crud_masking_and_permissions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     secrets_path = tmp_path / "nested" / "secrets.json"
-    monkeypatch.setenv("TETHER_SECRETS_PATH", str(secrets_path))
+    monkeypatch.setenv("DESKNIT_SECRETS_PATH", str(secrets_path))
     assert get_secrets_path() == secrets_path
     assert secrets_path.parent.exists()
 
-    monkeypatch.setenv("TETHER_TLDR_DIR", str(tmp_path / "tldr-cache"))
+    monkeypatch.setenv("DESKNIT_TLDR_DIR", str(tmp_path / "tldr-cache"))
     assert get_tldr_cache_dir() == tmp_path / "tldr-cache"
 
     assert mask_secret(None) is None

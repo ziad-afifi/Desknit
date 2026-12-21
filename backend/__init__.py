@@ -1,1 +1,1 @@
-"""Tether backend package."""
+"""Desknit backend package."""

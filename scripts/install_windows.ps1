@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Set up Tether on Windows for manual launching only.
+    Set up Desknit on Windows for manual launching only.
 .DESCRIPTION
     Checks Python 3.11+ and Edge WebView2 prerequisites, creates .venv,
-    installs Tether in editable mode, and optionally creates a manual Desktop shortcut.
+    installs Desknit in editable mode, and optionally creates a manual Desktop shortcut.
     Never modifies the Windows Startup folder or registry Run keys.
 #>
 param(
@@ -17,7 +17,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $VenvDir = Join-Path $RepoRoot ".venv"
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
-$VenvTether = Join-Path $VenvDir "Scripts\tether.exe"
+$VenvDesknit = Join-Path $VenvDir "Scripts\desknit.exe"
 
 function Test-PythonVersion {
     try {
@@ -39,7 +39,7 @@ $pyStatus = Test-PythonVersion
 $hasUv = $null -ne (Get-Command uv -ErrorAction SilentlyContinue)
 $hasVenv = Test-Path $VenvPython
 
-Write-Host "Tether Windows environment check ($RepoRoot):"
+Write-Host "Desknit Windows environment check ($RepoRoot):"
 if ($pyStatus.Ok) {
     Write-Host "  [ok] $($pyStatus.Detail)"
 } else {
@@ -68,7 +68,7 @@ if ($Check) {
 }
 
 if (-not $pyStatus.Ok) {
-    Write-Error "Python 3.11+ is required before installing Tether."
+    Write-Error "Python 3.11+ is required before installing Desknit."
     exit 1
 }
 
@@ -83,32 +83,32 @@ if (-not $hasVenv) {
 }
 
 if ($hasUv) {
-    Write-Host "Installing Tether in editable mode with uv..."
+    Write-Host "Installing Desknit in editable mode with uv..."
     & uv pip install --python $VenvPython -e $RepoRoot
 } else {
-    Write-Host "Installing Tether in editable mode with pip..."
+    Write-Host "Installing Desknit in editable mode with pip..."
     & $VenvPython -m pip install -e $RepoRoot
 }
 
 # Only create a manual Desktop shortcut when explicitly requested.
 if ($CreateShortcut) {
     $DesktopDir = [Environment]::GetFolderPath("Desktop")
-    $ShortcutPath = Join-Path $DesktopDir "Tether.lnk"
-    $TargetPath = if (Test-Path $VenvTether) { $VenvTether } else { $VenvPython }
-    $Arguments = if (Test-Path $VenvTether) { "" } else { "-m backend.main" }
+    $ShortcutPath = Join-Path $DesktopDir "Desknit.lnk"
+    $TargetPath = if (Test-Path $VenvDesknit) { $VenvDesknit } else { $VenvPython }
+    $Arguments = if (Test-Path $VenvDesknit) { "" } else { "-m backend.main" }
 
     $Shell = New-Object -ComObject WScript.Shell
     $Shortcut = $Shell.CreateShortcut($ShortcutPath)
     $Shortcut.TargetPath = $TargetPath
     $Shortcut.Arguments = $Arguments
     $Shortcut.WorkingDirectory = $RepoRoot
-    $Shortcut.Description = "Tether Local Control Center"
+    $Shortcut.Description = "Desknit Local Control Center"
     $Shortcut.Save()
     Write-Host "Created manual Desktop shortcut: $ShortcutPath"
 }
 
 Write-Host ""
-Write-Host "Launch Tether manually:"
-Write-Host "  .venv\Scripts\tether.exe"
+Write-Host "Launch Desknit manually:"
+Write-Host "  .venv\Scripts\desknit.exe"
 Write-Host "  # or:"
 Write-Host "  .venv\Scripts\python.exe -m backend.main"

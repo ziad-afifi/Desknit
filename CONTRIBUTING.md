@@ -1,6 +1,6 @@
-# Contributing to Tether
+# Contributing to Desknit
 
-Thanks for contributing to Tether! Please keep changes small, safe, and aligned with our low-RAM, local-first architecture.
+Thanks for contributing to Desknit! Please keep changes small, safe, and aligned with our low-RAM, local-first architecture.
 
 ## Development Setup
 

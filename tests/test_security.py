@@ -1,4 +1,4 @@
-"""Comprehensive Phase 3 security boundary tests for Tether."""
+"""Comprehensive Phase 3 security boundary tests for Desknit."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from backend.tools.registry import ToolRegistry
 from backend.tools.safe_tools import SafeToolExecutor
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HELPER_PATH = REPO_ROOT / "scripts" / "tether-root-helper"
+HELPER_PATH = REPO_ROOT / "scripts" / "desknit-root-helper"
 
 
 @dataclass
@@ -43,7 +43,7 @@ def _make_harness(tmp_path: Path, *, allow_root: Path | None = None) -> _Securit
 
     db_dir = tmp_path / "db_store"
     db_dir.mkdir(parents=True, exist_ok=True)
-    db_path = db_dir / "tether.db"
+    db_path = db_dir / "desknit.db"
     secrets_path = db_dir / "secrets.json"
     secrets_path.write_text('{"api_key": "super-secret"}\n', encoding="utf-8")
 
@@ -130,7 +130,7 @@ def test_path_traversal_nul_and_symlink_escape_blocked(tmp_path: Path) -> None:
 
 
 def test_sensitive_files_and_system_dirs_denied_even_inside_allowed_root(tmp_path: Path) -> None:
-    # Even if the parent directory of tether.db/secrets.json/.env is allowed, access is denied.
+    # Even if the parent directory of desknit.db/secrets.json/.env is allowed, access is denied.
     h = _make_harness(tmp_path, allow_root=tmp_path)
     env_file = h.root / ".env"
     env_file.write_text("TOKEN=secret\n", encoding="utf-8")
@@ -295,7 +295,7 @@ def _make_phase4_app(tmp_path: Path):
 
     root = tmp_path / "workspace"
     root.mkdir(parents=True, exist_ok=True)
-    db_path = tmp_path / "db_store" / "tether.db"
+    db_path = tmp_path / "db_store" / "desknit.db"
     secrets_path = tmp_path / "db_store" / "secrets.json"
     app = create_app(
         db_path=db_path,
@@ -334,7 +334,7 @@ def test_remote_listener_physical_isolation_blocks_desktop_routes(tmp_path: Path
         # Even a valid privileged local_api_token must be rejected on the remote listener.
         health_resp = remote_client.get(
             "/api/v1/agent/health",
-            headers={"X-Tether-Token": local_token},
+            headers={"X-Desknit-Token": local_token},
         )
         assert health_resp.status_code == 403
 
@@ -349,7 +349,7 @@ def test_remote_token_rbac_matrix_and_audit_trail(tmp_path: Path) -> None:
     with TestClient(app) as client:
         app.state.db.update_llm_settings({"allowed_roots": [str(root)]})
         remote_token = app.state.token_manager.get_token("remote")
-        headers = {"X-Tether-Token": remote_token}
+        headers = {"X-Desknit-Token": remote_token}
 
         blocked_calls = [
             ("/api/v1/agent/fs", {"operation": "list_dir", "path": str(root)}),
@@ -424,10 +424,10 @@ def test_audit_log_redacts_secrets_and_never_stores_plaintext_lan_password(tmp_p
         remote_token = app.state.token_manager.get_token("remote")
 
         # Trigger real token-bearing API calls and verify raw tokens are never logged.
-        client.get("/api/v1/agent/health", headers={"X-Tether-Token": local_token})
+        client.get("/api/v1/agent/health", headers={"X-Desknit-Token": local_token})
         client.post(
             "/api/v1/agent/health",
-            headers={"X-Tether-Token": "bad-token-attempt"},
+            headers={"X-Desknit-Token": "bad-token-attempt"},
         )
         # Verify credential-like keys passed in audit arguments are redacted.
         app.state.db.add_audit_log(
@@ -435,7 +435,7 @@ def test_audit_log_redacts_secrets_and_never_stores_plaintext_lan_password(tmp_p
             token_scope="local",
             client_ip="127.0.0.1",
             endpoint_or_tool="test.redaction",
-            arguments={"X-Tether-Token": local_token, "nested": {"token": remote_token}},
+            arguments={"X-Desknit-Token": local_token, "nested": {"token": remote_token}},
             status="ok",
         )
 

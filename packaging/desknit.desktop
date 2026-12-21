@@ -1,12 +1,12 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Tether
+Name=Desknit
 GenericName=Local Control Center
 Comment=Lightweight local control center, ops worker, and agent channel
-Exec=__TETHER_EXEC__
-Path=__TETHER_DIR__
-Icon=__TETHER_ICON__
+Exec=__DESKNIT_EXEC__
+Path=__DESKNIT_DIR__
+Icon=__DESKNIT_ICON__
 Terminal=false
 Categories=Development;Utility;System;
 StartupNotify=true

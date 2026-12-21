@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tether"
+name = "desknit"
 version = "1.0.0"
-description = "Local Control Center & Ops Worker for Ubuntu and Windows Desktop"
+description = "Lightweight local control center, ops worker, and agent channel for Ubuntu and Windows Desktop"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -22,8 +22,8 @@ dependencies = [
 ]
 
 [project.scripts]
-tether = "backend.main:main"
-tether-mcp = "backend.mcp_server:main"
+desknit = "backend.main:main"
+desknit-mcp = "backend.mcp_server:main"
 
 [project.optional-dependencies]
 dev = [

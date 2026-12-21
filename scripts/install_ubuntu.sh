@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tether Ubuntu installer (manual-launch only; never configures autostart or runs sudo).
+# Desknit Ubuntu installer (manual-launch only; never configures autostart or runs sudo).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 VENV_DIR="${REPO_ROOT}/.venv"
-DESKTOP_TEMPLATE="${REPO_ROOT}/packaging/tether.desktop"
+DESKTOP_TEMPLATE="${REPO_ROOT}/packaging/desknit.desktop"
 DESKTOP_DEST_DIR="${HOME}/.local/share/applications"
-DESKTOP_DEST="${DESKTOP_DEST_DIR}/tether.desktop"
-ICON_PATH="${REPO_ROOT}/packaging/tether.svg"
-TLDR_CACHE_DIR="${HOME}/.local/share/tether/tldr"
+DESKTOP_DEST="${DESKTOP_DEST_DIR}/desknit.desktop"
+ICON_PATH="${REPO_ROOT}/packaging/desknit.svg"
+TLDR_CACHE_DIR="${HOME}/.local/share/desknit/tldr"
 # Prefer system Python so conda/miniforge environments do not shadow system python3-gi/WebKit2.
 if [[ -x "/usr/bin/python3" ]]; then
   SYS_PYTHON="/usr/bin/python3"
@@ -24,7 +24,7 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/install_ubuntu.sh [--check | --dry-run] [--help]
 
-Set up Tether on Ubuntu for manual launching only.
+Set up Desknit on Ubuntu for manual launching only.
 This script never runs sudo and never enables boot autostart.
 
 Options:
@@ -79,12 +79,12 @@ check_optional_integrations() {
   fi
 
   if command -v ollama >/dev/null 2>&1; then
-    if ollama list 2>/dev/null | awk '{print $1}' | grep -Eq '^tether-worker(:|$)'; then
-      echo "  [ok] Ollama found and 'tether-worker' model is available."
+    if ollama list 2>/dev/null | awk '{print $1}' | grep -Eq '^desknit-worker(:|$)'; then
+      echo "  [ok] Ollama found and 'desknit-worker' model is available."
     else
-      echo "  [info] Ollama found, but 'tether-worker' model is not created yet."
+      echo "  [info] Ollama found, but 'desknit-worker' model is not created yet."
       echo "         Create it manually with:"
-      echo "           ollama create tether-worker -f ${REPO_ROOT}/ollama/Modelfile.tether-worker"
+      echo "           ollama create desknit-worker -f ${REPO_ROOT}/ollama/Modelfile.desknit-worker"
     fi
   else
     echo "  [skip] Ollama not installed (optional; Mode A local micro-LLM)."
@@ -102,10 +102,10 @@ check_optional_integrations() {
     echo "  [info] Offline tldr cache not found at ${TLDR_CACHE_DIR} (optional)."
   fi
 
-  if [[ -x "${REPO_ROOT}/scripts/tether-root-helper" ]]; then
+  if [[ -x "${REPO_ROOT}/scripts/desknit-root-helper" ]]; then
     echo "  [info] Optional Tier-2 root helper template available:"
-    echo "         ${REPO_ROOT}/scripts/tether-root-helper"
-    echo "         ${REPO_ROOT}/scripts/tether.sudoers.example"
+    echo "         ${REPO_ROOT}/scripts/desknit-root-helper"
+    echo "         ${REPO_ROOT}/scripts/desknit.sudoers.example"
   fi
 
   if command -v cloudflared >/dev/null 2>&1; then
@@ -123,19 +123,19 @@ check_optional_integrations() {
 
 print_launch_notes() {
   echo ""
-  echo "Launch Tether manually:"
-  echo "  ${VENV_DIR}/bin/tether"
+  echo "Launch Desknit manually:"
+  echo "  ${VENV_DIR}/bin/desknit"
   echo "  # or:"
   echo "  ${VENV_DIR}/bin/python -m backend.main"
   echo ""
   echo "Troubleshooting (Wayland / NVIDIA):"
   echo "  If the WebKitGTK window appears blank, run:"
-  echo "    WEBKIT_DISABLE_COMPOSITING_MODE=1 ${VENV_DIR}/bin/tether"
+  echo "    WEBKIT_DISABLE_COMPOSITING_MODE=1 ${VENV_DIR}/bin/desknit"
 }
 
 run_checks() {
   local status=0
-  echo "Tether Ubuntu environment check (${REPO_ROOT}):"
+  echo "Desknit Ubuntu environment check (${REPO_ROOT}):"
 
   if python_version_ok; then
     echo "  [ok] $("${SYS_PYTHON}" --version) (${SYS_PYTHON})"
@@ -178,7 +178,7 @@ if [[ "${CHECK_ONLY}" -eq 1 ]]; then
   exit 0
 fi
 
-echo "Installing Tether from ${REPO_ROOT} (manual launch only)..."
+echo "Installing Desknit from ${REPO_ROOT} (manual launch only)..."
 
 if ! python_version_ok; then
   echo "Error: Python 3.11+ is required." >&2
@@ -209,8 +209,8 @@ fi
 
 # Install manual-launch desktop entry only into the user's application menu.
 mkdir -p "${DESKTOP_DEST_DIR}"
-TETHER_EXEC_CMD="${VENV_DIR}/bin/tether"
-"${SYS_PYTHON}" - "${DESKTOP_TEMPLATE}" "${DESKTOP_DEST}" "${TETHER_EXEC_CMD}" "${REPO_ROOT}" "${ICON_PATH}" <<'PY'
+DESKNIT_EXEC_CMD="${VENV_DIR}/bin/desknit"
+"${SYS_PYTHON}" - "${DESKTOP_TEMPLATE}" "${DESKTOP_DEST}" "${DESKNIT_EXEC_CMD}" "${REPO_ROOT}" "${ICON_PATH}" <<'PY'
 import sys
 from pathlib import Path
 
@@ -219,9 +219,9 @@ content = Path(template_path).read_text(encoding="utf-8")
 # Quote Exec path if it contains spaces, per FreeDesktop Desktop Entry spec.
 exec_value = f'"{exec_cmd}"' if " " in exec_cmd else exec_cmd
 rendered = (
-    content.replace("__TETHER_EXEC__", exec_value)
-    .replace("__TETHER_DIR__", repo_dir)
-    .replace("__TETHER_ICON__", icon_path)
+    content.replace("__DESKNIT_EXEC__", exec_value)
+    .replace("__DESKNIT_DIR__", repo_dir)
+    .replace("__DESKNIT_ICON__", icon_path)
 )
 Path(dest_path).write_text(rendered, encoding="utf-8")
 PY

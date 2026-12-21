@@ -27,7 +27,7 @@ def test_phase3_config_constants() -> None:
     assert VALID_APPROVAL_REQUESTERS == ("User", "Local Agent", "Remote Agent")
     assert APPROVAL_EXEC_TIMEOUT_SEC == 60.0
     assert APPROVAL_MAX_OUTPUT_CHARS == 16384
-    assert ROOT_HELPER_PATH == Path("/usr/local/bin/tether-root-helper")
+    assert ROOT_HELPER_PATH == Path("/usr/local/bin/desknit-root-helper")
     assert ROOT_HELPER_READ_ACTIONS == ("read-sensors", "docker-status", "apt-check-updates")
     assert ROOT_HELPER_MUTATING_ACTIONS == ("restart-docker",)
     assert ROOT_HELPER_ALL_ACTIONS == (
@@ -83,7 +83,7 @@ def test_v2_to_v3_upgrade_preserves_existing_data(tmp_path: Path) -> None:
         conn.execute(
             """
             INSERT INTO app_settings (key, value_json, updated_at)
-            VALUES ('ollama_model', '"tether-worker"', ?)
+            VALUES ('ollama_model', '"desknit-worker"', ?)
             """,
             (ts,),
         )
@@ -112,7 +112,7 @@ def test_v2_to_v3_upgrade_preserves_existing_data(tmp_path: Path) -> None:
     assert messages[0]["content"] == "hello from v2"
 
     settings = db.get_llm_settings()
-    assert settings["ollama_model"] == "tether-worker"
+    assert settings["ollama_model"] == "desknit-worker"
 
 
 def test_approval_crud_and_validation(tmp_path: Path) -> None:

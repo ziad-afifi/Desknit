@@ -14,7 +14,7 @@ from backend.os_adapters import LinuxAdapter, TelemetrySnapshot, WindowsAdapter
 
 
 def test_init_db_migration_and_demo_seed_idempotency(tmp_path: Path) -> None:
-    db_path = tmp_path / "tether.db"
+    db_path = tmp_path / "desknit.db"
     db = Database(db_path)
     db.init_db()
 
@@ -212,7 +212,7 @@ def test_linux_and_windows_adapters_config_and_elevation(
 ) -> None:
     linux = LinuxAdapter()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert linux.config_dir() == tmp_path / "xdg" / "tether"
+    assert linux.config_dir() == tmp_path / "xdg" / "desknit"
     assert linux.elevate_command(["systemctl", "restart", "docker"]) == [
         "pkexec",
         "systemctl",
@@ -222,7 +222,7 @@ def test_linux_and_windows_adapters_config_and_elevation(
 
     windows = WindowsAdapter()
     monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
-    assert windows.config_dir() == tmp_path / "roaming" / "tether"
+    assert windows.config_dir() == tmp_path / "roaming" / "desknit"
     assert windows.elevate_command(["net", "start", "docker"]) == [
         "powershell",
         "-NoProfile",

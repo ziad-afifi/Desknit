@@ -1,5 +1,5 @@
 /**
- * Top-bar LLM controls, collapsible Tether Worker chat drawer, and LLM settings modal.
+ * Top-bar LLM controls, collapsible Desknit Worker chat drawer, and LLM settings modal.
  * Strictly builds dynamic DOM via createElement/textContent with zero external dependencies.
  */
 
@@ -408,7 +408,7 @@ export function createChatController({
       ? "You"
       : isApprovalResult
         ? "Approval result"
-        : "Tether Worker";
+        : "Desknit Worker";
     meta.appendChild(roleEl);
 
     const tsText = formatTimestamp(msg.created_at);
@@ -535,7 +535,7 @@ export function createChatController({
             if (entry.fallback) {
               const note = document.createElement("span");
               note.className = "chat-approval-fallback-note";
-              note.textContent = "Auto-queued by Tether (model did not call the tool)";
+              note.textContent = "Auto-queued by Desknit (model did not call the tool)";
               approvalWrap.appendChild(note);
             }
 
@@ -572,7 +572,7 @@ export function createChatController({
       empty.className = "chat-empty";
       empty.textContent = state.pinnedOnly
         ? "No pinned messages yet. Click Pin on any message to keep it in context."
-        : "No messages yet. Ask Tether Worker to check system health, manage actions, or inspect workspace files.";
+        : "No messages yet. Ask Desknit Worker to check system health, manage actions, or inspect workspace files.";
       el.messagesList.appendChild(empty);
       return;
     }

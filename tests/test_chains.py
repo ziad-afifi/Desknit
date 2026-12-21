@@ -68,7 +68,7 @@ def _wait_for_pid_gone(pid: int, timeout: float = 5.0) -> bool:
 
 
 def test_db_migration_v5_and_idempotency(tmp_path: Path) -> None:
-    db_path = tmp_path / "tether.db"
+    db_path = tmp_path / "desknit.db"
     db = Database(db_path)
     db.init_db()
     # Re-running init_db must be safe and idempotent.
@@ -88,7 +88,7 @@ def test_db_migration_v5_and_idempotency(tmp_path: Path) -> None:
 
 
 def test_db_chain_crud_roundtrip_and_clear(tmp_path: Path) -> None:
-    db = Database(tmp_path / "tether.db")
+    db = Database(tmp_path / "desknit.db")
     db.init_db()
     sec = db.create_section("Chains")
 
@@ -146,7 +146,7 @@ def test_db_chain_crud_roundtrip_and_clear(tmp_path: Path) -> None:
 
 
 def test_db_step_validation_and_self_reference(tmp_path: Path) -> None:
-    db = Database(tmp_path / "tether.db")
+    db = Database(tmp_path / "desknit.db")
     db.init_db()
     sec = db.create_section("Validation")
 
@@ -296,7 +296,7 @@ async def test_chain_stops_on_error_and_skips_remaining_steps(tmp_path: Path) ->
 
 
 async def test_hybrid_chain_reflects_edits_to_referenced_action(tmp_path: Path) -> None:
-    db = Database(tmp_path / "tether.db")
+    db = Database(tmp_path / "desknit.db")
     db.init_db()
     sec = db.create_section("Hybrid")
 
@@ -337,7 +337,7 @@ async def test_hybrid_chain_reflects_edits_to_referenced_action(tmp_path: Path) 
 
 
 async def test_circular_reference_fails_cleanly_without_hanging(tmp_path: Path) -> None:
-    db = Database(tmp_path / "tether.db")
+    db = Database(tmp_path / "desknit.db")
     db.init_db()
     sec = db.create_section("Cycles")
 
@@ -369,7 +369,7 @@ async def test_circular_reference_fails_cleanly_without_hanging(tmp_path: Path) 
 
 
 async def test_missing_referenced_action_and_cwd_fail_cleanly(tmp_path: Path) -> None:
-    db = Database(tmp_path / "tether.db")
+    db = Database(tmp_path / "desknit.db")
     db.init_db()
     sec = db.create_section("Missing")
 
@@ -456,7 +456,7 @@ async def test_long_running_final_step_stops_cleanly_and_kills_tree(tmp_path: Pa
 
 
 def test_rest_api_chain_create_patch_and_start(tmp_path: Path) -> None:
-    app = create_app(db_path=tmp_path / "tether.db")
+    app = create_app(db_path=tmp_path / "desknit.db")
     with TestClient(app) as client:
         sec = client.post("/api/sections", json={"name": "API Chains"}).json()
         base = client.post(

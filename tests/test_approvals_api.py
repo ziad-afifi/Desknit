@@ -1,4 +1,4 @@
-"""Integration tests for Tether Phase 3 Approvals REST API and /ws/status broadcasts."""
+"""Integration tests for Desknit Phase 3 Approvals REST API and /ws/status broadcasts."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _ollama_tool_then_reply(
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": "tether-worker"}]})
+            return httpx.Response(200, json={"models": [{"name": "desknit-worker"}]})
         if request.url.path == "/api/generate":
             return httpx.Response(200, json={"done": True})
         if request.url.path == "/api/chat":

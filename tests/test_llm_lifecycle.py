@@ -14,7 +14,7 @@ import pytest
 
 from backend.db import Database
 from backend.llm_manager import (
-    TETHER_SYSTEM_PROMPT,
+    DESKNIT_SYSTEM_PROMPT,
     LLMConfigError,
     LLMDisabledError,
     LLMError,
@@ -50,7 +50,7 @@ def _make_harness(
     ollama_handler: Any = None,
     external_handler: Any = None,
 ) -> tuple[Database, SecretsStore, LLMManager, _FakeClock]:
-    db = Database(tmp_path / "tether.db")
+    db = Database(tmp_path / "desknit.db")
     db.init_db()
     db.update_llm_settings({"allowed_roots": [str(tmp_path)]})
     secrets_path = tmp_path / "secrets.json"
@@ -106,7 +106,7 @@ async def test_off_state_blocks_chat_and_wake_and_unloads_ollama(tmp_path: Path)
         (
             "/api/generate",
             {
-                "model": "tether-worker",
+                "model": "desknit-worker",
                 "prompt": "",
                 "keep_alive": 0,
                 "stream": False,
@@ -139,7 +139,7 @@ async def test_idle_blocks_agent_until_manual_wake(tmp_path: Path) -> None:
             return httpx.Response(
                 200,
                 json={
-                    "model": "tether-worker",
+                    "model": "desknit-worker",
                     "message": {"role": "assistant", "content": "Awake and ready."},
                 },
             )
@@ -172,7 +172,7 @@ async def test_idle_auto_wakes_for_agent_when_enabled(tmp_path: Path) -> None:
         return httpx.Response(
             200,
             json={
-                "model": "tether-worker",
+                "model": "desknit-worker",
                 "message": {"role": "assistant", "content": "Auto-woken response."},
             },
         )
@@ -226,7 +226,7 @@ def test_context_window_order_and_no_duplicates(tmp_path: Path) -> None:
     # 1 system + 3 pinned + 6 rolling unpinned + 1 current user = 11 messages
     assert len(messages) == 11
     assert messages[0]["role"] == "system"
-    assert messages[0]["content"].startswith(TETHER_SYSTEM_PROMPT)
+    assert messages[0]["content"].startswith(DESKNIT_SYSTEM_PROMPT)
     assert [m["content"] for m in messages[1:4]] == ["pin-c", "pin-a", "pin-b"]
     assert [m["content"] for m in messages[4:10]] == [
         "unpinned-2",
@@ -262,7 +262,7 @@ def test_build_context_messages_includes_runtime_context(tmp_path: Path) -> None
     system_content = messages[0]["content"]
     expected_os = platform.system() or sys.platform
     expected_home = str(Path.home())
-    assert system_content.startswith(TETHER_SYSTEM_PROMPT)
+    assert system_content.startswith(DESKNIT_SYSTEM_PROMPT)
     assert "RUNTIME CONTEXT:" in system_content
     assert f"- OS: {expected_os}" in system_content
     assert f"- Home directory (~): {expected_home}" in system_content
@@ -283,7 +283,7 @@ async def test_ollama_tool_calling_loop_creates_dir_and_persists(tmp_path: Path)
             return httpx.Response(
                 200,
                 json={
-                    "model": "tether-worker",
+                    "model": "desknit-worker",
                     "message": {
                         "role": "assistant",
                         "content": "",
@@ -310,7 +310,7 @@ async def test_ollama_tool_calling_loop_creates_dir_and_persists(tmp_path: Path)
         return httpx.Response(
             200,
             json={
-                "model": "tether-worker",
+                "model": "desknit-worker",
                 "message": {
                     "role": "assistant",
                     "content": f"Created {target_dir}.",
@@ -637,7 +637,7 @@ async def test_ollama_fallback_tool_call_executes_real_tool_loop(
             return httpx.Response(
                 200,
                 json={
-                    "model": "tether-worker",
+                    "model": "desknit-worker",
                     "message": {
                         "role": "assistant",
                         "content": raw_content,
@@ -652,7 +652,7 @@ async def test_ollama_fallback_tool_call_executes_real_tool_loop(
         return httpx.Response(
             200,
             json={
-                "model": "tether-worker",
+                "model": "desknit-worker",
                 "message": {
                     "role": "assistant",
                     "content": "RAM usage looks healthy.",
@@ -688,7 +688,7 @@ async def test_ollama_fallback_ignores_prose_and_unknown_tools(
         return httpx.Response(
             200,
             json={
-                "model": "tether-worker",
+                "model": "desknit-worker",
                 "message": {
                     "role": "assistant",
                     "content": raw_content,

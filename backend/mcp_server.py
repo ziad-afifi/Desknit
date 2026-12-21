@@ -1,4 +1,4 @@
-"""MCP Server (Streamable HTTP /mcp + standalone stdio) for Tether using mcp 2.x."""
+"""MCP Server (Streamable HTTP /mcp + standalone stdio) for Desknit using mcp 2.x."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from backend.config import HOST, PORT
 from backend.secrets_store import SecretsStore
 
 _current_mcp_caller: contextvars.ContextVar[CallerContext | None] = contextvars.ContextVar(
-    "tether_mcp_caller",
+    "desknit_mcp_caller",
     default=None,
 )
 
@@ -41,8 +41,11 @@ def _header_value(scope: Scope, target_name: bytes) -> str | None:
 
 
 def _extract_token_from_scope(scope: Scope) -> str | None:
-    """Extract an API token from X-Tether-Token first, then Authorization: Bearer."""
-    header_token = _header_value(scope, b"x-tether-token")
+    """Extract an API token from X-Desknit-Token, legacy X-Tether-Token, or Bearer header."""
+    # Check primary header first; keep X-Tether-Token alias for backward compatibility.
+    header_token = _header_value(scope, b"x-desknit-token") or _header_value(
+        scope, b"x-tether-token"
+    )
     if header_token:
         return header_token
 
@@ -136,7 +139,7 @@ class MCPHttpAuthMiddleware:
             return
 
         client_ip = _client_ip_from_scope(scope)
-        listener = scope.get("tether_listener")
+        listener = scope.get("desknit_listener") or scope.get("tether_listener")
         if listener in {"lan", "remote"}:
             _record_mcp_audit(
                 self.fastapi_app,
@@ -167,12 +170,12 @@ class MCPHttpAuthMiddleware:
                 tool_name="auth",
                 arguments={"path": scope.get("path")},
                 audit_status="denied",
-                detail="Invalid or missing Tether API token",
+                detail="Invalid or missing Desknit API token",
             )
             await _send_json_response(
                 send,
                 401,
-                {"detail": "Invalid or missing Tether API token"},
+                {"detail": "Invalid or missing Desknit API token"},
             )
             return
 
@@ -193,16 +196,16 @@ class MCPHttpAuthMiddleware:
 def build_embedded_mcp_server(app: FastAPI) -> tuple[MCPServer, Any]:
     """Create the embedded MCPServer wired directly to app.state and its Streamable HTTP app."""
     mcp_server = MCPServer(
-        "tether",
+        "desknit",
         instructions=(
-            "Local control center tools for Tether. Use propose_shell_command for any shell "
+            "Local control center tools for Desknit. Use propose_shell_command for any shell "
             "command; it only queues a Layer-2 approval request and never executes directly."
         ),
     )
 
     @mcp_server.tool()
     async def list_sections_and_actions() -> dict[str, Any]:
-        """List all configured Tether sections, quick actions, and live statuses."""
+        """List all configured Desknit sections, quick actions, and live statuses."""
         caller = _get_caller()
         try:
             result = app.state.safe_tools.list_sections_and_actions()
@@ -231,7 +234,7 @@ def build_embedded_mcp_server(app: FastAPI) -> tuple[MCPServer, Any]:
 
     @mcp_server.tool()
     async def run_action(action_id: int) -> dict[str, Any]:
-        """Start a configured Tether quick action by its numeric ID."""
+        """Start a configured Desknit quick action by its numeric ID."""
         caller = _get_caller()
         args = {"action_id": action_id}
         try:
@@ -261,7 +264,7 @@ def build_embedded_mcp_server(app: FastAPI) -> tuple[MCPServer, Any]:
 
     @mcp_server.tool()
     async def stop_action(action_id: int) -> dict[str, Any]:
-        """Stop a running Tether quick action by its numeric ID."""
+        """Stop a running Desknit quick action by its numeric ID."""
         caller = _get_caller()
         args = {"action_id": action_id}
         try:
@@ -291,7 +294,7 @@ def build_embedded_mcp_server(app: FastAPI) -> tuple[MCPServer, Any]:
 
     @mcp_server.tool()
     async def get_action_logs(action_id: int, tail: int = 50) -> dict[str, Any]:
-        """Fetch recent stdout/stderr log lines for a Tether quick action."""
+        """Fetch recent stdout/stderr log lines for a Desknit quick action."""
         caller = _get_caller()
         clamped_tail = _clamp(tail, _MIN_LOG_TAIL, _MAX_LOG_TAIL)
         args = {"action_id": action_id, "tail": clamped_tail}
@@ -468,7 +471,7 @@ def build_embedded_mcp_server(app: FastAPI) -> tuple[MCPServer, Any]:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> dict[str, Any]:
-        """Call Tether's local or configured LLM worker respecting OFF/IDLE/Auto-Wake."""
+        """Call Desknit's local or configured LLM worker respecting OFF/IDLE/Auto-Wake."""
         caller = _get_caller()
         args = {
             "has_prompt": bool(prompt),
@@ -519,8 +522,15 @@ def _resolve_stdio_connection(
     base_url: str | None,
     token: str | None,
 ) -> tuple[str, str]:
-    resolved_url = (base_url or os.environ.get("TETHER_URL") or f"http://{HOST}:{PORT}").rstrip("/")
-    resolved_token = token or os.environ.get("TETHER_API_TOKEN")
+    resolved_url = (
+        base_url
+        or os.environ.get("DESKNIT_URL")
+        or os.environ.get("TETHER_URL")
+        or f"http://{HOST}:{PORT}"
+    ).rstrip("/")
+    resolved_token = (
+        token or os.environ.get("DESKNIT_API_TOKEN") or os.environ.get("TETHER_API_TOKEN")
+    )
     if not resolved_token:
         resolved_token = TokenManager(SecretsStore()).get_token("local")
     return resolved_url, resolved_token
@@ -535,7 +545,7 @@ async def _stdio_request(
     json_body: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    headers = {"X-Tether-Token": token}
+    headers = {"X-Desknit-Token": token}
     try:
         async with httpx.AsyncClient(
             base_url=base_url,
@@ -546,11 +556,11 @@ async def _stdio_request(
             response = await client.request(method, path, json=json_body, params=params)
     except httpx.ConnectError as exc:
         raise RuntimeError(
-            f"Cannot reach Tether daemon at {base_url}. "
-            "Start Tether first (`python -m backend.main`) and retry."
+            f"Cannot reach Desknit daemon at {base_url}. "
+            "Start Desknit first (`python -m backend.main`) and retry."
         ) from exc
     except httpx.TimeoutException as exc:
-        raise RuntimeError(f"Request to Tether daemon timed out: {method} {path}") from exc
+        raise RuntimeError(f"Request to Desknit daemon timed out: {method} {path}") from exc
 
     if response.status_code >= 400:
         detail = response.text
@@ -560,7 +570,7 @@ async def _stdio_request(
                 detail = str(data["detail"])
         except ValueError:
             pass
-        raise RuntimeError(f"Tether API error ({response.status_code}): {detail}")
+        raise RuntimeError(f"Desknit API error ({response.status_code}): {detail}")
 
     data = response.json()
     if isinstance(data, dict):
@@ -572,24 +582,24 @@ def build_stdio_mcp_server(
     base_url: str | None = None,
     token: str | None = None,
 ) -> MCPServer:
-    """Create the standalone stdio MCPServer forwarding tool calls to Tether's HTTP API."""
+    """Create the standalone stdio MCPServer forwarding tool calls to Desknit's HTTP API."""
     resolved_url, resolved_token = _resolve_stdio_connection(base_url, token)
     mcp_server = MCPServer(
-        "tether",
+        "desknit",
         instructions=(
-            "Stdio MCP bridge to the running Tether daemon. Use propose_shell_command for any "
+            "Stdio MCP bridge to the running Desknit daemon. Use propose_shell_command for any "
             "shell command; it only queues a Layer-2 approval request and never executes directly."
         ),
     )
 
     @mcp_server.tool()
     async def list_sections_and_actions() -> dict[str, Any]:
-        """List all configured Tether sections, quick actions, and live statuses."""
+        """List all configured Desknit sections, quick actions, and live statuses."""
         return await _stdio_request(resolved_url, resolved_token, "GET", "/api/v1/agent/actions")
 
     @mcp_server.tool()
     async def run_action(action_id: int) -> dict[str, Any]:
-        """Start a configured Tether quick action by its numeric ID."""
+        """Start a configured Desknit quick action by its numeric ID."""
         return await _stdio_request(
             resolved_url,
             resolved_token,
@@ -599,7 +609,7 @@ def build_stdio_mcp_server(
 
     @mcp_server.tool()
     async def stop_action(action_id: int) -> dict[str, Any]:
-        """Stop a running Tether quick action by its numeric ID."""
+        """Stop a running Desknit quick action by its numeric ID."""
         return await _stdio_request(
             resolved_url,
             resolved_token,
@@ -609,7 +619,7 @@ def build_stdio_mcp_server(
 
     @mcp_server.tool()
     async def get_action_logs(action_id: int, tail: int = 50) -> dict[str, Any]:
-        """Fetch recent stdout/stderr log lines for a Tether quick action."""
+        """Fetch recent stdout/stderr log lines for a Desknit quick action."""
         clamped_tail = _clamp(tail, _MIN_LOG_TAIL, _MAX_LOG_TAIL)
         return await _stdio_request(
             resolved_url,
@@ -666,7 +676,7 @@ def build_stdio_mcp_server(
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> dict[str, Any]:
-        """Call Tether's local or configured LLM worker respecting OFF/IDLE/Auto-Wake."""
+        """Call Desknit's local or configured LLM worker respecting OFF/IDLE/Auto-Wake."""
         body: dict[str, Any] = {"prompt": prompt}
         if system_prompt is not None:
             body["system_prompt"] = system_prompt

@@ -1,4 +1,4 @@
-"""Tests for Tier-2 tether-root-helper hardening, sudoers example, and Tier-3 elevation."""
+"""Tests for Tier-2 desknit-root-helper hardening, sudoers example, and Tier-3 elevation."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from backend.os_adapters.linux import LinuxAdapter
 from backend.os_adapters.windows import WindowsAdapter
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HELPER_PATH = REPO_ROOT / "scripts" / "tether-root-helper"
-SUDOERS_PATH = REPO_ROOT / "scripts" / "tether.sudoers.example"
+HELPER_PATH = REPO_ROOT / "scripts" / "desknit-root-helper"
+SUDOERS_PATH = REPO_ROOT / "scripts" / "desknit.sudoers.example"
 
 
 class _FakeProcess:
@@ -87,7 +87,7 @@ def test_root_helper_rejects_disallowed_actions(bad_action: str) -> None:
 
 def test_sudoers_example_scoped_to_helper_only() -> None:
     content = SUDOERS_PATH.read_text(encoding="utf-8")
-    assert "/usr/local/bin/tether-root-helper" in content
+    assert "/usr/local/bin/desknit-root-helper" in content
 
     active_lines = [
         line.strip()
@@ -97,7 +97,7 @@ def test_sudoers_example_scoped_to_helper_only() -> None:
     assert active_lines, "Expected at least one active sudoers rule line"
     for line in active_lines:
         assert not re.search(r"NOPASSWD:\s*ALL\b", line), f"Unsafe sudoers rule: {line}"
-        assert "/usr/local/bin/tether-root-helper" in line
+        assert "/usr/local/bin/desknit-root-helper" in line
 
 
 def test_linux_run_elevated_shell_invokes_pkexec(

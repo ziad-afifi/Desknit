@@ -94,7 +94,7 @@ def _mcp_post(
         "Content-Type": "application/json",
     }
     if token is not None:
-        headers["X-Tether-Token"] = token
+        headers["X-Desknit-Token"] = token
     return client.post(path, headers=headers, json=payload)
 
 
@@ -139,7 +139,7 @@ def test_mcp_streamable_http_auth_and_tools(tmp_path: Path) -> None:
         bad_resp = _mcp_post(
             client,
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
-            token="tth_invalid_token",
+            token="dsk_invalid_token",
         )
         assert bad_resp.status_code == 401
 
@@ -149,7 +149,7 @@ def test_mcp_streamable_http_auth_and_tools(tmp_path: Path) -> None:
         # Valid local token: initialize + tools/list returns all 8 tools (including /mcp/ no-307)
         init_resp = _initialize_mcp(client, local_token)
         assert init_resp.status_code == 200
-        assert init_resp.json()["result"]["serverInfo"]["name"] == "tether"
+        assert init_resp.json()["result"]["serverInfo"]["name"] == "desknit"
 
         list_resp = _mcp_post(
             client,
@@ -274,20 +274,20 @@ def test_isolated_remote_agent_app_rbac(tmp_path: Path) -> None:
             # Leaked local_api_token rejected on remote listener with 403
             leaked = remote_client.get(
                 "/api/v1/agent/health",
-                headers={"X-Tether-Token": local_token},
+                headers={"X-Desknit-Token": local_token},
             )
             assert leaked.status_code == 403
 
             # Remote token allowed on health and propose
             ok_health = remote_client.get(
                 "/api/v1/agent/health",
-                headers={"X-Tether-Token": remote_token},
+                headers={"X-Desknit-Token": remote_token},
             )
             assert ok_health.status_code == 200
 
             ok_propose = remote_client.post(
                 "/api/v1/agent/propose",
-                headers={"X-Tether-Token": remote_token},
+                headers={"X-Desknit-Token": remote_token},
                 json={"command": "echo hi", "cwd": str(tmp_path), "reason": "remote check"},
             )
             assert ok_propose.status_code == 200
@@ -298,14 +298,14 @@ def test_isolated_remote_agent_app_rbac(tmp_path: Path) -> None:
             # Remote token forbidden on fs and delete
             denied_fs = remote_client.post(
                 "/api/v1/agent/fs",
-                headers={"X-Tether-Token": remote_token},
+                headers={"X-Desknit-Token": remote_token},
                 json={"operation": "list_dir", "path": str(tmp_path)},
             )
             assert denied_fs.status_code == 403
 
             denied_del = remote_client.post(
                 "/api/v1/agent/delete",
-                headers={"X-Tether-Token": remote_token},
+                headers={"X-Desknit-Token": remote_token},
                 json={"path": str(tmp_path / "x.txt"), "reason": "nope"},
             )
             assert denied_del.status_code == 403

@@ -21,7 +21,7 @@ class LinuxAdapter(OSAdapter):
     def config_dir(self) -> Path:
         xdg_config = os.environ.get("XDG_CONFIG_HOME")
         base = Path(xdg_config) if xdg_config else Path.home() / ".config"
-        return base / "tether"
+        return base / "desknit"
 
     def default_shell(self) -> list[str]:
         return ["/bin/sh", "-c"]

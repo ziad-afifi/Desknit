@@ -1,4 +1,4 @@
-"""Integration tests for Tether FastAPI routes, WebSockets, and static serving."""
+"""Integration tests for Desknit FastAPI routes, WebSockets, and static serving."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def test_health_and_telemetry(tmp_path: Path) -> None:
     with TestClient(create_app(db_path=tmp_path / "test.db")) as client:
         health_resp = client.get("/api/health")
         assert health_resp.status_code == 200
-        assert health_resp.json() == {"status": "ok", "app": "Tether", "phase": 1}
+        assert health_resp.json() == {"status": "ok", "app": "Desknit", "phase": 1}
 
         telemetry_resp = client.get("/api/telemetry")
         assert telemetry_resp.status_code == 200
@@ -321,7 +321,7 @@ def test_frontend_and_static_serving_with_traversal_protection(tmp_path: Path) -
     ui_dir = tmp_path / "frontend"
     (ui_dir / "css").mkdir(parents=True)
     (ui_dir / "js").mkdir(parents=True)
-    (ui_dir / "index.html").write_text("<html><body>Tether UI</body></html>", encoding="utf-8")
+    (ui_dir / "index.html").write_text("<html><body>Desknit UI</body></html>", encoding="utf-8")
     (ui_dir / "css" / "app.css").write_text("body { color: #fff; }", encoding="utf-8")
     (ui_dir / "js" / "app.js").write_text("console.log('ok');", encoding="utf-8")
     secret = tmp_path / "secret.txt"
@@ -331,7 +331,7 @@ def test_frontend_and_static_serving_with_traversal_protection(tmp_path: Path) -
     with TestClient(app) as client:
         index_resp = client.get("/")
         assert index_resp.status_code == 200
-        assert "Tether UI" in index_resp.text
+        assert "Desknit UI" in index_resp.text
 
         css_resp = client.get("/css/app.css")
         assert css_resp.status_code == 200

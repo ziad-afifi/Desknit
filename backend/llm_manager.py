@@ -96,9 +96,9 @@ _REQUESTER_MAP = {
 _AGENT_CALLERS = frozenset({"agent", "local_agent", "remote_agent"})
 _VALID_COMPLETE_ROLES = frozenset({"system", "user", "assistant"})
 
-TETHER_SYSTEM_PROMPT = """\
-You are Tether Worker, a concise, strictly controlled local device assistant \
-running inside the Tether desktop app.
+DESKNIT_SYSTEM_PROMPT = """\
+You are Desknit Worker, a concise, strictly controlled local device assistant \
+running inside the Desknit desktop app.
 
 CORE RULES (NON-NEGOTIABLE):
 1. You DO have direct live access to this device through your tools \
@@ -133,12 +133,16 @@ file paths, flags, and command outputs exact and untranslated.
 
 
 class LLMState(StrEnum):
-    """Explicit runtime lifecycle states for the Tether LLM worker."""
+    """Explicit runtime lifecycle states for the Desknit LLM worker."""
 
     OFF = "OFF"
     IDLE = "IDLE"
     ACTIVE = "ACTIVE"
     API_READY = "API: READY"
+
+
+# Backward-compatible alias for legacy imports expecting the pre-rebrand symbol name.
+TETHER_SYSTEM_PROMPT = DESKNIT_SYSTEM_PROMPT
 
 
 class LLMError(RuntimeError):
@@ -343,7 +347,7 @@ def _build_system_prompt(settings: dict[str, Any]) -> str:
     roots_display = ", ".join(roots) if roots else "(none configured)"
     example_path = home_dir / "folder"
     return (
-        f"{TETHER_SYSTEM_PROMPT}\n\n"
+        f"{DESKNIT_SYSTEM_PROMPT}\n\n"
         f"RUNTIME CONTEXT:\n"
         f"- OS: {os_name}\n"
         f"- Home directory (~): {home_dir}\n"

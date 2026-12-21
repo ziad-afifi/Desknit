@@ -152,15 +152,23 @@ class SafeToolExecutor:
     def _effective_tldr_cache_dir(self) -> Path:
         return self._tldr_cache_dir if self._tldr_cache_dir is not None else get_tldr_cache_dir()
 
-    def _sensitive_tether_files(self) -> set[Path]:
-        """Return resolved paths of Tether's own secrets and SQLite database files."""
+    def _sensitive_desknit_files(self) -> set[Path]:
+        """Return resolved paths of Desknit's (and legacy Tether's) secrets and DB files."""
         db_resolved = Path(self.db.db_path).expanduser().resolve()
         secrets_resolved = self._effective_secrets_path().expanduser().resolve()
+        db_dir = db_resolved.parent
+        # Protect both current desknit.db* and any legacy tether.db* backup in the same directory.
         return {
             secrets_resolved,
             db_resolved,
             Path(f"{db_resolved}-wal"),
             Path(f"{db_resolved}-shm"),
+            (db_dir / "desknit.db").resolve(),
+            (db_dir / "desknit.db-wal").resolve(),
+            (db_dir / "desknit.db-shm").resolve(),
+            (db_dir / "tether.db").resolve(),
+            (db_dir / "tether.db-wal").resolve(),
+            (db_dir / "tether.db-shm").resolve(),
         }
 
     def resolve_safe_path(self, raw_path: str) -> Path:
@@ -176,7 +184,7 @@ class SafeToolExecutor:
         if _is_denied_system_path(target):
             raise PermissionError(f"Access to system path is denied: {target}")
 
-        if target in self._sensitive_tether_files() or _is_env_file(target.name):
+        if target in self._sensitive_desknit_files() or _is_env_file(target.name):
             raise PermissionError(f"Access to sensitive file is denied: {target}")
 
         raw_roots = self.db.get_llm_settings().get("allowed_roots", [])

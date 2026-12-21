@@ -1,4 +1,4 @@
-"""Deterministic, zero-LLM repository auto-detector for Tether Quick Actions."""
+"""Deterministic, zero-LLM repository auto-detector for Desknit Quick Actions."""
 
 from __future__ import annotations
 

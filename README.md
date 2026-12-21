@@ -1,11 +1,11 @@
-# Tether
+# Desknit
 
-**Tether** is a lightweight local control center, micro-LLM ops worker, and dual-protocol agent channel for **Ubuntu** and **Windows** desktops.
+**Desknit** is a lightweight local control center, micro-LLM ops worker, and dual-protocol agent channel for **Ubuntu** and **Windows** desktops.
 
 Designed for **8 GB RAM** laptops and modest workstations:
 - **No Electron** — uses native OS webviews via `pywebview` (WebKitGTK on Ubuntu, Edge WebView2 on Windows)
 - **No heavy SPA build step** — plain HTML5, CSS, and Vanilla ES modules with zero external CDN or npm dependencies
-- **Manual launch only** — Tether never installs boot autostart entries on Ubuntu or Windows
+- **Manual launch only** — Desknit never installs boot autostart entries on Ubuntu or Windows
 
 ---
 
@@ -19,20 +19,20 @@ Designed for **8 GB RAM** laptops and modest workstations:
 - **`actions.yaml` import/export** for portable, shareable action definitions across machines
 
 ### 2. Provider-Agnostic Ops Worker
-- **Mode A — Local Ollama (`tether-worker`)** with explicit `OFF` / `IDLE` / `ACTIVE` lifecycle states and optional `Auto-Wake`
+- **Mode A — Local Ollama (`desknit-worker`)** with explicit `OFF` / `IDLE` / `ACTIVE` lifecycle states and optional `Auto-Wake`
 - **Mode B — External OpenAI-compatible API** for offloading inference to a remote or hosted provider
 - **5-pin persistent memory** for keeping concise ops context attached to your local chat worker
 
 ### 3. 2-Layer Tool Safety & 3-Tier `sudo` Model
 - **Layer 1 (direct safe tools)** and **Layer 2 (Pending Approvals Queue)** — `delete_path` and `propose_shell_command` never execute directly; every proposed command waits for explicit UI approval
 - **Tier 1:** Docker management without `sudo` (user in `docker` group)
-- **Tier 2:** Scoped `scripts/tether-root-helper` with a strict 4-action allowlist (`read-sensors`, `docker-status`, `apt-check-updates`, `restart-docker`) and `shell=False`
+- **Tier 2:** Scoped `scripts/desknit-root-helper` with a strict 4-action allowlist (`read-sensors`, `docker-status`, `apt-check-updates`, `restart-docker`) and `shell=False`
 - **Tier 3:** Interactive OS elevation (`pkexec` on Ubuntu, PowerShell `Start-Process -Verb RunAs` on Windows) only after explicit UI approval
 - **`+ Save to Quick Actions`** promotes executed commands directly from chat into your cockpit
 
 ### 4. Dual-Protocol Agent Channel & Optional Remote Access
 - **MCP Server (`backend/mcp_server.py`)** supporting both:
-  - Standalone **`stdio`** transport (`tether-mcp`)
+  - Standalone **`stdio`** transport (`desknit-mcp`)
   - Embedded **Streamable HTTP** endpoint at `/mcp` (loopback-only)
 - **REST API** under `/api/v1/agent/*` and `/api/v1/llm/complete`
 - **Activity Audit Log** recording tool calls, callers, scopes, and outcomes
@@ -47,7 +47,7 @@ Designed for **8 GB RAM** laptops and modest workstations:
 
 ```bash
 ./scripts/install_ubuntu.sh
-.venv/bin/tether
+.venv/bin/desknit
 ```
 
 To inspect prerequisites without modifying any files:
@@ -56,13 +56,13 @@ To inspect prerequisites without modifying any files:
 ./scripts/install_ubuntu.sh --check
 ```
 
-The installer checks Python 3.11+ and `python3-gi` / `WebKit2` 4.1, creates `.venv` with `--system-site-packages`, installs Tether in editable mode, and adds a **manual-launch-only** entry to `~/.local/share/applications/tether.desktop`. It never runs `sudo` and never writes to autostart directories.
+The installer checks Python 3.11+ and `python3-gi` / `WebKit2` 4.1, creates `.venv` with `--system-site-packages`, installs Desknit in editable mode, and adds a **manual-launch-only** entry to `~/.local/share/applications/desknit.desktop`. It never runs `sudo` and never writes to autostart directories.
 
 ### Windows
 
 ```powershell
 .\scripts\install_windows.ps1
-.venv\Scripts\tether.exe
+.venv\Scripts\desknit.exe
 ```
 
 To inspect prerequisites without modifying any files:
@@ -71,7 +71,7 @@ To inspect prerequisites without modifying any files:
 .\scripts\install_windows.ps1 -Check
 ```
 
-Pass `-CreateShortcut` to add a manual shortcut on your Desktop (`Desktop\Tether.lnk`). Tether never modifies the Windows Startup folder or registry Run keys.
+Pass `-CreateShortcut` to add a manual shortcut on your Desktop (`Desktop\Desknit.lnk`). Desknit never modifies the Windows Startup folder or registry Run keys.
 
 ---
 
@@ -82,10 +82,10 @@ Pass `-CreateShortcut` to add a manual shortcut on your Desktop (`Desktop\Tether
 ```json
 {
   "mcpServers": {
-    "tether": {
-      "command": "/path/to/Tether/.venv/bin/tether-mcp",
+    "desknit": {
+      "command": "/path/to/Desknit/.venv/bin/desknit-mcp",
       "env": {
-        "TETHER_URL": "http://127.0.0.1:7740"
+        "DESKNIT_URL": "http://127.0.0.1:7740"
       }
     }
   }
@@ -94,10 +94,10 @@ Pass `-CreateShortcut` to add a manual shortcut on your Desktop (`Desktop\Tether
 
 ### Streamable HTTP (`/mcp`, local loopback only)
 
-Point your MCP client at `http://127.0.0.1:7740/mcp` with the local token from Tether's **Agent & Net** dialog:
+Point your MCP client at `http://127.0.0.1:7740/mcp` with the local token from Desknit's **Agent & Net** dialog:
 
 ```http
-X-Tether-Token: <local-api-token>
+X-Desknit-Token: <local-api-token>
 ```
 
 ---
@@ -105,7 +105,7 @@ X-Tether-Token: <local-api-token>
 ## Security & Privacy Guarantees
 
 - **Loopback default:** Main backend binds strictly to `127.0.0.1`
-- **Secret storage:** Tokens and keys live in `secrets.json` with restrictive `0o600` file permissions
+- **Secret storage:** Tokens and keys live in `~/.config/desknit/secrets.json` (with automatic one-time migration from legacy `~/.config/tether/`) using restrictive `0o600` file permissions
 - **LAN auth:** Opt-in LAN access uses PBKDF2-derived authentication and never exposes `/mcp`
 - **Isolated remote tunnel:** Optional `cloudflared` / `tailscale` tunnel binds to isolated port `7741` with restricted `remote` scope (no `fs_task`)
 - **Atomic approvals:** Pending commands transition atomically `PENDING -> APPROVED -> EXECUTED|FAILED` to prevent double execution
@@ -115,17 +115,17 @@ X-Tether-Token: <local-api-token>
 
 ## Troubleshooting
 
-- **Blank WebKitGTK window (Wayland / NVIDIA):** Tether sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` on Linux by default. If your driver still renders a blank window, launch with:
+- **Blank WebKitGTK window (Wayland / NVIDIA):** Desknit sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` on Linux by default. If your driver still renders a blank window, launch with:
   ```bash
-  WEBKIT_DISABLE_COMPOSITING_MODE=1 .venv/bin/tether
+  WEBKIT_DISABLE_COMPOSITING_MODE=1 .venv/bin/desknit
   ```
 - **Ollama not responding (Mode A):** Confirm the Ollama service is running and create the worker model:
   ```bash
-  ollama create tether-worker -f ollama/Modelfile.tether-worker
+  ollama create desknit-worker -f ollama/Modelfile.desknit-worker
   ```
 - **Headless mode (API + MCP only):**
   ```bash
-  .venv/bin/tether --headless
+  .venv/bin/desknit --headless
   ```
 
 ---
@@ -138,6 +138,10 @@ X-Tether-Token: <local-api-token>
 node --check frontend/js/*.js
 bash -n scripts/install_ubuntu.sh
 ```
+
+## Roadmap
+
+See [ROADMAP_V2.md](ROADMAP_V2.md) for post-V1 plans.
 
 ## Contributing
 

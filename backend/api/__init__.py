@@ -1,1 +1,1 @@
-"""API route packages for Tether Phase 1."""
+"""API route packages for Desknit."""

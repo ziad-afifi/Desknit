@@ -49,7 +49,7 @@ _INSTALL_HINTS = {
 
 
 class RemoteListenerASGIWrapper:
-    """Marks every request on the isolated tunnel port with tether_listener='remote'."""
+    """Marks every request on the isolated tunnel port with desknit_listener='remote'."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -57,7 +57,7 @@ class RemoteListenerASGIWrapper:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") in {"http", "websocket"}:
             remote_scope = dict(scope)
-            remote_scope["tether_listener"] = "remote"
+            remote_scope["desknit_listener"] = "remote"
             await self.app(remote_scope, receive, send)
             return
         await self.app(scope, receive, send)
@@ -65,7 +65,7 @@ class RemoteListenerASGIWrapper:
 
 def create_remote_agent_app(parent_app: FastAPI) -> Any:
     """Build a minimal ASGI app exposing only /api/health and /api/v1/* remote-agent routes."""
-    remote_app = FastAPI(title="Tether Remote Agent Listener")
+    remote_app = FastAPI(title="Desknit Remote Agent Listener")
     for attr in _SHARED_STATE_ATTRS:
         if hasattr(parent_app.state, attr):
             setattr(remote_app.state, attr, getattr(parent_app.state, attr))
@@ -216,7 +216,7 @@ class TunnelManager:
         remote_app = create_remote_agent_app(self.parent_app)
         server = self._server_factory(remote_app, "127.0.0.1", self.remote_port)
         server_task = asyncio.create_task(
-            server.serve(), name=f"tether-remote-listener:{self.remote_port}"
+            server.serve(), name=f"desknit-remote-listener:{self.remote_port}"
         )
         self._server = server
         self._server_task = server_task

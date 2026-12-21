@@ -1,4 +1,7 @@
-# Tether runtime data & secrets (strictly ignored per spec)
+# Desknit runtime data & secrets (strictly ignored per spec)
+desknit.db
+desknit.db-shm
+desknit.db-wal
 tether.db
 tether.db-shm
 tether.db-wal
@@ -29,6 +32,7 @@ env/
 htmlcov/
 dist/
 build/
+desknit.egg-info/
 *.egg-info/
 
 # Frontend / Node (if used for Tailwind/asset builds)

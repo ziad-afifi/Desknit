@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Tether — Local Control Center</title>
+  <title>Desknit — Local Control Center</title>
   <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
-  <header class="topbar" aria-label="Tether top bar">
+  <header class="topbar" aria-label="Desknit top bar">
     <div class="topbar-brand">
       <svg class="brand-mark" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
         <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"></rect>
@@ -15,7 +15,7 @@
         <circle cx="15" cy="12" r="2.2" fill="currentColor"></circle>
         <line x1="11.2" y1="12" x2="12.8" y2="12" stroke="currentColor" stroke-width="2"></line>
       </svg>
-      <span class="brand-title">Tether</span>
+      <span class="brand-title">Desknit</span>
     </div>
 
     <div class="telemetry-strip" role="status" aria-live="polite" aria-label="System telemetry">
@@ -46,7 +46,7 @@
         </span>
         <button type="button" class="btn btn-sm btn-secondary" id="btn-llm-toggle">Start</button>
         <button type="button" class="btn btn-sm btn-run hidden" id="btn-llm-wake">Wake</button>
-        <label class="llm-autowake-pill hidden" id="llm-autowake-wrap" for="llm-autowake-toggle" title="Auto-wake local Ollama when an agent calls Tether">
+        <label class="llm-autowake-pill hidden" id="llm-autowake-wrap" for="llm-autowake-toggle" title="Auto-wake local Ollama when an agent calls Desknit">
           <input type="checkbox" id="llm-autowake-toggle">
           <span>Auto-Wake</span>
         </label>
@@ -270,10 +270,10 @@
     </div>
   </div>
 
-  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="Tether Worker chat" aria-hidden="true">
+  <aside class="chat-drawer hidden" id="chat-drawer" aria-label="Desknit Worker chat" aria-hidden="true">
     <div class="chat-header">
       <div class="chat-header-title">
-        <h2>Tether Worker</h2>
+        <h2>Desknit Worker</h2>
         <span class="chat-model-subtitle mono" id="chat-model-subtitle">No model active</span>
       </div>
       <div class="chat-header-actions">
@@ -296,7 +296,7 @@
     </div>
 
     <div class="chat-messages" id="chat-messages" role="log" aria-live="polite">
-      <div class="chat-empty">No messages yet. Ask Tether Worker to check system health, manage actions, or inspect workspace files.</div>
+      <div class="chat-empty">No messages yet. Ask Desknit Worker to check system health, manage actions, or inspect workspace files.</div>
     </div>
 
     <div class="chat-thinking hidden" id="chat-thinking" aria-live="polite">
@@ -309,8 +309,8 @@
         id="chat-input"
         class="input chat-input"
         rows="2"
-        placeholder="Ask Tether Worker… (Enter to send, Shift+Enter for newline)"
-        aria-label="Message to Tether Worker"
+        placeholder="Ask Desknit Worker… (Enter to send, Shift+Enter for newline)"
+        aria-label="Message to Desknit Worker"
       ></textarea>
       <button type="submit" class="btn btn-primary" id="btn-chat-send">Send</button>
     </form>
@@ -339,7 +339,7 @@
           <div class="field-row">
             <div class="field">
               <label for="settings-ollama-model">Model</label>
-              <input type="text" id="settings-ollama-model" class="input mono" placeholder="tether-worker">
+              <input type="text" id="settings-ollama-model" class="input mono" placeholder="desknit-worker">
             </div>
             <div class="field">
               <label for="settings-ollama-keepalive">Keep Alive</label>
@@ -474,7 +474,7 @@
       </div>
       <div class="modal-body net-modal-body">
         <div id="net-desktop-only-notice" class="net-callout net-callout-warn hidden" role="alert">
-          <strong>Desktop App Only:</strong> Token management, LAN pairing, and Remote Tunnel controls can only be accessed from the local Tether desktop window on loopback.
+          <strong>Desktop App Only:</strong> Token management, LAN pairing, and Remote Tunnel controls can only be accessed from the local Desknit desktop window on loopback.
         </div>
 
         <section id="net-panel-tokens" class="net-panel" role="tabpanel" aria-labelledby="net-tab-tokens">
@@ -482,7 +482,7 @@
             <div class="net-card-header">
               <div>
                 <h3 class="net-card-title">Local Agent Token</h3>
-                <p class="net-card-desc">Full local agent access via <code class="mono">X-Tether-Token</code> header on loopback.</p>
+                <p class="net-card-desc">Full local agent access via <code class="mono">X-Desknit-Token</code> header on loopback.</p>
               </div>
               <div class="net-token-actions">
                 <button type="button" class="btn btn-sm btn-secondary" id="btn-token-local-copy">Copy</button>
@@ -542,7 +542,7 @@
               <div class="net-kv-row">
                 <span class="net-kv-key">Streamable HTTP</span>
                 <code class="mono net-inline-code" id="mcp-http-url">http://127.0.0.1:7740/mcp</code>
-                <span class="net-kv-note">(header: <code class="mono">X-Tether-Token</code>)</span>
+                <span class="net-kv-note">(header: <code class="mono">X-Desknit-Token</code>)</span>
               </div>
               <div class="net-kv-row">
                 <span class="net-kv-key">Stdio Command</span>
@@ -562,7 +562,7 @@
               </div>
               <button type="button" class="btn btn-sm btn-run" id="btn-lan-toggle">Enable LAN Access</button>
             </div>
-            <p class="net-card-desc">Exposes Tether on your local network with mandatory session authentication. Admin/token/network endpoints stay loopback-only.</p>
+            <p class="net-card-desc">Exposes Desknit on your local network with mandatory session authentication. Admin/token/network endpoints stay loopback-only.</p>
             <div id="lan-error-box" class="net-callout net-callout-err hidden" role="alert"></div>
 
             <div id="lan-active-details" class="net-lan-details hidden">
@@ -593,7 +593,7 @@
             <div class="net-card-header">
               <div>
                 <h3 class="net-card-title">LAN Credentials</h3>
-                <p class="net-card-desc">Username: <code class="mono" id="lan-username-val">tether-admin</code></p>
+                <p class="net-card-desc">Username: <code class="mono" id="lan-username-val">desknit-admin</code></p>
               </div>
               <button type="button" class="btn btn-sm btn-danger" id="btn-lan-regen-creds">Regenerate Credentials</button>
             </div>

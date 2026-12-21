@@ -1,4 +1,4 @@
-"""Portable, secret-free actions.yaml export, validation, and import for Tether."""
+"""Portable, secret-free actions.yaml export, validation, and import for Desknit."""
 
 from __future__ import annotations
 
