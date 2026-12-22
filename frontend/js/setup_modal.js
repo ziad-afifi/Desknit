@@ -36,7 +36,11 @@ export function createSetupController({
   closeModal,
   openSettingsForExternalApi,
   onLlmStatusChanged,
+  onOnboardingComplete,
 }) {
+  let uiSettings = null;
+  let openedOnFirstRun = false;
+
   const el = {
     modal: document.getElementById("setup-modal"),
     ollamaStatusPill: document.getElementById("setup-ollama-status"),
@@ -90,6 +94,9 @@ export function createSetupController({
 
   async function openSetupModal() {
     if (!el.modal) return;
+    // Ensure Settings modal never stays open underneath the Setup Wizard.
+    const llmModal = document.getElementById("llm-settings-modal");
+    if (llmModal) closeModal(llmModal);
     const status = await refreshSetupStatus();
     if (status === null) return;
     openModal(el.modal);
@@ -123,9 +130,14 @@ export function createSetupController({
         method: "PATCH",
         body: { onboarding_completed: true },
       });
+      if (uiSettings) uiSettings.onboarding_completed = true;
       if (el.modal) closeModal(el.modal);
       if (onLlmStatusChanged) await onLlmStatusChanged();
       showToast("Configured Local Ollama mode", "success");
+      if (openedOnFirstRun) {
+        openedOnFirstRun = false;
+        onOnboardingComplete?.();
+      }
     } catch (err) {
       showToast(`Setup failed: ${err.message}`, "error");
     } finally {
@@ -140,6 +152,8 @@ export function createSetupController({
         method: "PATCH",
         body: { onboarding_completed: true },
       });
+      if (uiSettings) uiSettings.onboarding_completed = true;
+      openedOnFirstRun = false;
       if (el.modal) closeModal(el.modal);
       if (openSettingsForExternalApi) await openSettingsForExternalApi();
     } catch (err) {
@@ -153,9 +167,14 @@ export function createSetupController({
     if (el.btnSkipLlm) el.btnSkipLlm.disabled = true;
     try {
       const res = await apiRequest("/api/setup/skip-llm", { method: "POST" });
+      if (uiSettings) uiSettings.onboarding_completed = true;
       if (el.modal) closeModal(el.modal);
       if (onLlmStatusChanged) await onLlmStatusChanged(res?.llm_status);
       showToast("Cockpit-only mode enabled (LLM off)", "info");
+      if (openedOnFirstRun) {
+        openedOnFirstRun = false;
+        onOnboardingComplete?.();
+      }
     } catch (err) {
       showToast(`Setup failed: ${err.message}`, "error");
     } finally {
@@ -196,12 +215,14 @@ export function createSetupController({
     bindEvents();
     try {
       const ui = await apiRequest("/api/ui/settings");
+      uiSettings = ui || null;
       const mode = ui?.ui_mode === "enhanced" ? "enhanced" : "lite";
       applyUiMode(mode);
       if (el.uiModeSelect) {
         el.uiModeSelect.value = mode;
       }
       if (!ui?.onboarding_completed) {
+        openedOnFirstRun = true;
         await openSetupModal();
       }
     } catch {
@@ -214,5 +235,6 @@ export function createSetupController({
     init,
     openSetupModal,
     applyUiMode,
+    getUiSettings: () => uiSettings,
   };
 }

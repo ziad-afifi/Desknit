@@ -6,6 +6,7 @@
   <title>Desknit — Local Control Center</title>
   <link rel="stylesheet" href="/css/app.css">
   <link rel="stylesheet" href="/css/setup_modal.css">
+  <link rel="stylesheet" href="/css/tour.css">
 </head>
 <body>
   <header class="topbar" aria-label="Desknit top bar">
@@ -28,7 +29,7 @@
 
     <div class="topbar-actions">
       <button type="button" class="btn btn-secondary" id="btn-new-section">+ New Section</button>
-      <button type="button" class="btn btn-primary" id="btn-import-repo">Import Repo</button>
+      <button type="button" class="btn btn-primary" id="btn-import-repo" data-tour="import-repo">Import Repo</button>
       <button type="button" class="btn btn-secondary" id="btn-yaml-io" aria-haspopup="dialog" aria-controls="yaml-modal">YAML</button>
       <button type="button" class="btn btn-secondary btn-approvals" id="btn-approvals" aria-haspopup="dialog" aria-controls="approvals-modal">
         <span>Approvals</span>
@@ -37,11 +38,12 @@
       <button type="button" class="btn btn-secondary btn-activity" id="btn-activity" aria-haspopup="dialog" aria-controls="activity-modal">
         <span>Activity</span>
       </button>
-      <button type="button" class="btn btn-secondary btn-network" id="btn-network" aria-haspopup="dialog" aria-controls="network-modal">
+      <button type="button" class="btn btn-secondary btn-network" id="btn-network" data-tour="settings" aria-haspopup="dialog" aria-controls="network-modal">
         <span class="status-dot net-dot-OFF" id="network-status-dot" aria-hidden="true"></span>
         <span>Agent &amp; Net</span>
       </button>
-      <div class="llm-controls" role="group" aria-label="LLM controls">
+      <button type="button" class="btn-icon" id="btn-replay-tour" title="Replay quick tour" aria-label="Replay quick tour">?</button>
+      <div class="llm-controls" data-tour="llm-controls" role="group" aria-label="LLM controls">
         <span class="llm-state-pill llm-state-OFF" id="llm-state-pill" title="LLM status">
           <span class="status-dot llm-dot-OFF" id="llm-state-dot" aria-hidden="true"></span>
           <span id="llm-state-text">OFF</span>
@@ -59,13 +61,13 @@
   </header>
 
   <main class="workspace">
-    <section class="pane pane-sections" aria-label="Quick action sections">
+    <section class="pane pane-sections" data-tour="sections" aria-label="Quick action sections">
       <div class="pane-body" id="sections-container">
         <div class="empty-state">Loading sections…</div>
       </div>
     </section>
 
-    <section class="pane pane-logs" aria-label="Live terminal logs">
+    <section class="pane pane-logs" data-tour="logs" aria-label="Live terminal logs">
       <div class="log-tabs" id="log-tabs" role="tablist" aria-label="Active process logs"></div>
 
       <div class="log-toolbar">

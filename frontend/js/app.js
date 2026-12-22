@@ -4,6 +4,7 @@ import { createChatController } from "/js/chat.js";
 import { LogViewer } from "/js/logs.js";
 import { createNetworkController } from "/js/network.js";
 import { createSetupController } from "/js/setup_modal.js";
+import { createTourController } from "/js/tour.js";
 import { createYamlModalController } from "/js/yaml_modal.js";
 
 const VALID_CATEGORIES = [
@@ -43,6 +44,7 @@ let activityController = null;
 let networkController = null;
 let yamlModalController = null;
 let setupController = null;
+let tourController = null;
 
 function cacheElements() {
   el.telemetryCpu = document.getElementById("telemetry-cpu");
@@ -50,6 +52,7 @@ function cacheElements() {
   el.telemetryTemp = document.getElementById("telemetry-temp");
   el.btnNewSection = document.getElementById("btn-new-section");
   el.btnImportRepo = document.getElementById("btn-import-repo");
+  el.btnReplayTour = document.getElementById("btn-replay-tour");
   el.sectionsContainer = document.getElementById("sections-container");
 
   el.logTabs = document.getElementById("log-tabs");
@@ -1606,6 +1609,12 @@ function bindEvents() {
       showToast(`Failed to clear logs: ${err.message}`, "error");
     }
   });
+
+  if (el.btnReplayTour) {
+    el.btnReplayTour.addEventListener("click", () => {
+      tourController?.start();
+    });
+  }
 }
 
 async function init() {
@@ -1672,6 +1681,8 @@ async function init() {
   });
   await chatController.init();
 
+  tourController = createTourController({ apiRequest });
+
   setupController = createSetupController({
     apiRequest,
     showToast,
@@ -1688,8 +1699,12 @@ async function init() {
     onLlmStatusChanged: async () => {
       await chatController.refreshStatus({ silent: true });
     },
+    onOnboardingComplete: () => {
+      tourController.maybeAutoStart({ onboarding_completed: true, tour_completed: false });
+    },
   });
   await setupController.init();
+  tourController.maybeAutoStart(setupController.getUiSettings?.());
 
   try {
     await loadSections({ preserveSelection: false });
