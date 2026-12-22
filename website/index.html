@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Desknit — Lightweight Local Control Center &amp; Micro-LLM Ops Worker</title>
+  <meta
+    name="description"
+    content="Lightweight native desktop control center for Ubuntu and Windows (<120 MB RAM, no Electron). Manage quick actions, live logs, safe sudo workflows, optional local 3B micro-LLM, MCP, and zero-login Cloudflare Quick Tunnels."
+  />
+  <meta property="og:title" content="Desknit — Lightweight Local Control Center &amp; Micro-LLM Ops Worker" />
+  <meta
+    property="og:description"
+    content="Native Ubuntu &amp; Windows developer control center under 120 MB RAM. Zero Electron, zero boot autostart, mandatory approval gate, and built-in MCP agent channel."
+  />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="./assets/og-card.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Desknit — Lightweight Local Control Center &amp; Micro-LLM Ops Worker" />
+  <meta
+    name="twitter:description"
+    content="Native desktop control center (<120 MB RAM, no Electron) with live ANSI logs, 3-tier safe sudo, optional auto-idle 3B micro-LLM, and MCP agent channel."
+  />
+  <meta name="twitter:image" content="./assets/og-card.png" />
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="navbar">
+    <div class="container navbar-inner">
+      <a class="brand" href="#top" aria-label="Desknit home">
+        <img class="brand-mark" src="./assets/favicon.svg" alt="" width="24" height="24" />
+        <span>Desknit</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a class="nav-link" href="#features">Features</a>
+        <a class="nav-link" href="#preview">Preview</a>
+        <a class="nav-link" href="#quickstart">Quick Start</a>
+        <a
+          class="nav-link"
+          href="https://github.com/ziad-afifi/Desknit"
+          target="_blank"
+          rel="noopener noreferrer"
+        >GitHub</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button
+          id="theme-toggle"
+          class="theme-toggle"
+          type="button"
+          aria-label="Switch to light mode"
+          aria-pressed="false"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-label">Light</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero">
+      <div class="container">
+        <div class="hero-badges">
+          <span class="pill">
+            <span class="pill-dot" aria-hidden="true"></span>
+            Open Source · MIT
+          </span>
+          <span id="detected-os-pill" class="pill pill-os">Choose your platform</span>
+        </div>
+
+        <h1 class="hero-title">Your local developer control center, minus the Electron bloat.</h1>
+        <p class="hero-subtitle">
+          A calm, native desktop cockpit for Ubuntu and Windows running in <strong>&lt;120 MB RAM</strong>.
+          Organize actions, stream live logs, gate risky commands, and connect AI agents — with zero boot autostart.
+        </p>
+
+        <div id="download-cta" class="download-cta">
+          <div id="cta-row" class="cta-row">
+            <a
+              id="cta-windows"
+              class="btn btn-primary"
+              href="https://github.com/ziad-afifi/Desknit/releases/latest/download/Desknit-Setup-Windows.exe"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M3 5.5 10.8 4.4v7H3V5.5Zm8.9-1.3L21 3v8.4h-9.1V4.2ZM3 12.6h7.8v7L3 18.5v-5.9Zm8.9 0H21V21l-9.1-1.3v-7.1Z"></path>
+              </svg>
+              <span>Download for Windows (.exe)</span>
+            </a>
+
+            <a
+              id="cta-linux"
+              class="btn btn-secondary"
+              href="https://github.com/ziad-afifi/Desknit/releases/latest/download/desknit-ubuntu-amd64.deb"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12"></path>
+                <path d="m7 10 5 5 5-5"></path>
+                <path d="M5 19h14"></path>
+              </svg>
+              <span>Download for Ubuntu (.deb)</span>
+            </a>
+          </div>
+
+          <div class="cta-links" aria-label="Release and repository links">
+            <a
+              href="https://github.com/ziad-afifi/Desknit"
+              target="_blank"
+              rel="noopener noreferrer"
+            >View on GitHub</a>
+            <span class="cta-sep" aria-hidden="true">·</span>
+            <a
+              href="https://github.com/ziad-afifi/Desknit/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Other Platforms</a>
+            <span class="cta-sep" aria-hidden="true">·</span>
+            <a
+              href="https://github.com/ziad-afifi/Desknit/releases/latest/download/SHA256SUMS.txt"
+              target="_blank"
+              rel="noopener noreferrer"
+            >SHA-256 Checksums</a>
+            <span class="cta-sep" aria-hidden="true">·</span>
+            <a
+              href="https://github.com/ziad-afifi/Desknit/actions/workflows/release.yml"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Build Logs</a>
+          </div>
+        </div>
+
+        <div class="hero-metrics" aria-label="Key technical characteristics">
+          <div class="metric-item">
+            <span class="metric-value tabular">&lt;120 MB</span>
+            <span class="metric-label">Native WebKitGTK / WebView2</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-value tabular">0 MB</span>
+            <span class="metric-label">VRAM when micro-LLM sleeps</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-value tabular">0</span>
+            <span class="metric-label">Boot autostart entries</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="preview" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Interactive Preview</span>
+          <h2 class="section-title">Choose the density that fits your machine</h2>
+          <p class="section-desc">Switch between the ultra-light default cockpit and the opt-in refined instrument styling.</p>
+        </div>
+
+        <div class="preview-controls">
+          <div class="segmented" role="tablist" aria-label="UI preview mode">
+            <button
+              id="preview-tab-lite"
+              class="segmented-btn"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              aria-pressed="true"
+              data-preview-mode="lite"
+            >Lite UI (Low RAM)</button>
+            <button
+              id="preview-tab-enhanced"
+              class="segmented-btn"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-pressed="false"
+              data-preview-mode="enhanced"
+            >Enhanced UI</button>
+          </div>
+          <p id="preview-caption" class="preview-caption">
+            Lite UI (Default): ~60–90 MB RAM native cockpit with zero extra theme assets.
+          </p>
+        </div>
+
+        <div class="preview-frame">
+          <img
+            id="preview-img"
+            class="preview-img"
+            src="./assets/preview-lite.png"
+            data-fallback-src="./assets/preview-lite.svg"
+            alt="Desknit Lite UI showing grouped action sections, live logs, and approval gate"
+            width="1120"
+            height="680"
+          />
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Capabilities</span>
+          <h2 class="section-title">Built for fast, predictable local ops</h2>
+          <p class="section-desc">Everything needed to run local services, inspect output, and collaborate safely with AI agents.</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                  <path d="M9 4v16M13 9h5M13 13h4"></path>
+                </svg>
+              </span>
+              <span class="feature-tag">actions.yaml</span>
+            </div>
+            <h3>Jira-Style Control Cockpit &amp; Auto-Repo Scanner</h3>
+            <p>
+              Grouped collapsible sections, Hybrid Sequential Chains, live ANSI logs, deterministic repo auto-detection,
+              and portable <code class="inline-code">actions.yaml</code> import/export.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3v3M12 18v3M3 12h3M18 12h3"></path>
+                  <circle cx="12" cy="12" r="5"></circle>
+                </svg>
+              </span>
+              <span class="feature-tag feature-tag--running">OFF / IDLE / ACTIVE</span>
+            </div>
+            <h3>Local 3B Micro-LLM (Auto-Idle) or Bring-Your-Own API Key</h3>
+            <p>
+              Ollama worker automatically sleeps to <strong>0 MB VRAM</strong> when idle, or switch to OpenAI-compatible
+              API keys stored with <code class="inline-code">0o600</code> permissions and 5-pin memory.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3 4 6.5v5.5c0 4.5 3.4 8.5 8 9 4.6-.5 8-4.5 8-9V6.5L12 3Z"></path>
+                  <path d="m9 12 2 2 4-4"></path>
+                </svg>
+              </span>
+              <span class="feature-tag feature-tag--warn">Approval Gate</span>
+            </div>
+            <h3>3-Tier Safe <code class="inline-code">sudo</code> &amp; Mandatory Approval Gate</h3>
+            <p>
+              Tier-1 Docker without sudo, Tier-2 scoped <code class="inline-code">desknit-root-helper</code> allowlist,
+              and Tier-3 interactive <code class="inline-code">pkexec</code> / UAC elevation — zero silent destructive shell execution.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-top">
+              <span class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="6" cy="12" r="2.5"></circle>
+                  <circle cx="18" cy="6" r="2.5"></circle>
+                  <circle cx="18" cy="18" r="2.5"></circle>
+                  <path d="m8.3 10.9 7.4-3.8M8.3 13.1l7.4 3.8"></path>
+                </svg>
+              </span>
+              <span class="feature-tag feature-tag--info">MCP + Tunnel</span>
+            </div>
+            <h3>Agent Channel (MCP + LAN QR + Zero-Login Cloudflare Tunnel)</h3>
+            <p>
+              Official MCP <code class="inline-code">stdio</code> + <code class="inline-code">/mcp</code>, phone LAN QR pairing
+              with rate-limited sessions, and an isolated port <code class="inline-code">7741</code> Cloudflare Quick Tunnel or Tailscale Funnel.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Quick Start</span>
+          <h2 class="section-title">Install, verify, and run in minutes</h2>
+          <p class="section-desc">Direct GitHub Releases downloads with SHA-256 verification and beginner-friendly tips.</p>
+        </div>
+
+        <div class="quickstart-shell">
+          <div class="tabs-bar" role="tablist" aria-label="Installation options">
+            <button
+              id="tab-windows"
+              class="tab-btn"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              aria-controls="panel-windows"
+              data-tab-target="windows"
+            >Windows</button>
+            <button
+              id="tab-ubuntu"
+              class="tab-btn"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-ubuntu"
+              data-tab-target="ubuntu"
+            >Ubuntu</button>
+            <button
+              id="tab-source"
+              class="tab-btn"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-source"
+              data-tab-target="source"
+            >From Source</button>
+            <button
+              id="tab-optional"
+              class="tab-btn"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-optional"
+              data-tab-target="optional"
+            >Optional Setup</button>
+          </div>
+
+          <!-- Tab 1: Windows -->
+          <div
+            id="panel-windows"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="tab-windows"
+            data-tab-panel="windows"
+          >
+            <div class="step-list">
+              <div class="step-block">
+                <h3>1. Download the installer and checksums</h3>
+                <p>
+                  Grab <code class="inline-code">Desknit-Setup-Windows.exe</code> and <code class="inline-code">SHA256SUMS.txt</code>
+                  from <a class="inline-code" href="https://github.com/ziad-afifi/Desknit/releases/latest/download/Desknit-Setup-Windows.exe">GitHub Releases</a>.
+                  Uses pre-installed Edge WebView2 with zero Electron download and zero startup registry entries.
+                </p>
+              </div>
+
+              <div class="step-block">
+                <h3>2. Verify SHA-256 checksum in PowerShell</h3>
+                <div class="code-card">
+                  <div class="code-header">
+                    <span class="code-label">PowerShell</span>
+                    <button class="copy-btn" type="button" data-copy-target="code-win-hash">Copy</button>
+                  </div>
+                  <pre><code id="code-win-hash">Get-FileHash .\Desknit-Setup-Windows.exe -Algorithm SHA256</code></pre>
+                </div>
+                <p style="margin-top:8px;">
+                  Confirm the printed hash matches the <code class="inline-code">Desknit-Setup-Windows.exe</code> line in
+                  <a class="inline-code" href="https://github.com/ziad-afifi/Desknit/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>.
+                </p>
+              </div>
+
+              <div class="callout callout--warn">
+                <strong>Windows SmartScreen bypass (2 clicks):</strong> Because Desknit is an unsigned open-source installer,
+                Windows may show <em>“Windows protected your PC”</em>. After verifying the SHA-256 hash above:
+                <strong>1. Click More info → 2. Click Run anyway.</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Ubuntu -->
+          <div
+            id="panel-ubuntu"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="tab-ubuntu"
+            data-tab-panel="ubuntu"
+            hidden
+          >
+            <div class="step-list">
+              <div class="step-block">
+                <h3>1. Download, verify SHA-256, and install</h3>
+                <div class="code-card">
+                  <div class="code-header">
+                    <span class="code-label">Bash (Ubuntu)</span>
+                    <button class="copy-btn" type="button" data-copy-target="code-ubuntu-install">Copy</button>
+                  </div>
+                  <pre><code id="code-ubuntu-install">curl -LO https://github.com/ziad-afifi/Desknit/releases/latest/download/desknit-ubuntu-amd64.deb
+curl -LO https://github.com/ziad-afifi/Desknit/releases/latest/download/SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt --ignore-missing
+sudo apt install ./desknit-ubuntu-amd64.deb</code></pre>
+                </div>
+              </div>
+
+              <div class="step-block">
+                <h3>2. Launch manually (zero autostart)</h3>
+                <p>
+                  Open <strong>Desknit</strong> from the Ubuntu Applications menu or run <code class="inline-code">desknit</code>
+                  from your terminal. Desknit never adds itself to login autostart.
+                </p>
+                <div class="code-card">
+                  <div class="code-header">
+                    <span class="code-label">Launch</span>
+                    <button class="copy-btn" type="button" data-copy-target="code-ubuntu-launch">Copy</button>
+                  </div>
+                  <pre><code id="code-ubuntu-launch">desknit</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: From Source -->
+          <div
+            id="panel-source"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="tab-source"
+            data-tab-panel="source"
+            hidden
+          >
+            <div class="step-list">
+              <div class="step-block">
+                <h3>Clone &amp; run in 3 commands (Ubuntu)</h3>
+                <div class="code-card">
+                  <div class="code-header">
+                    <span class="code-label">Bash</span>
+                    <button class="copy-btn" type="button" data-copy-target="code-source-ubuntu">Copy</button>
+                  </div>
+                  <pre><code id="code-source-ubuntu">git clone https://github.com/ziad-afifi/Desknit.git
+./scripts/install_ubuntu.sh
+.venv/bin/desknit</code></pre>
+                </div>
+              </div>
+
+              <div class="step-block">
+                <h3>Windows PowerShell installer script</h3>
+                <div class="code-card">
+                  <div class="code-header">
+                    <span class="code-label">PowerShell</span>
+                    <button class="copy-btn" type="button" data-copy-target="code-source-win">Copy</button>
+                  </div>
+                  <pre><code id="code-source-win">git clone https://github.com/ziad-afifi/Desknit.git
+.\scripts\install_windows.ps1
+.venv\Scripts\desknit.exe</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 4: Optional Setup -->
+          <div
+            id="panel-optional"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="tab-optional"
+            data-tab-panel="optional"
+            hidden
+          >
+            <div class="optional-grid">
+              <div class="optional-card">
+                <h4>First-Run LLM Choice</h4>
+                <p>
+                  Pick <strong>Local Ollama</strong> (auto-sleeps to 0 MB VRAM), <strong>External OpenAI-compatible API Key</strong>
+                  (stored <code class="inline-code">0o600</code>), or <strong>Cockpit-Only</strong> mode with zero LLM overhead.
+                </p>
+              </div>
+              <div class="optional-card">
+                <h4>Remote Tunnels (Zero Login)</h4>
+                <p>
+                  Enable the 1-click auto-downloaded <strong>Cloudflare Quick Tunnel</strong> on isolated port
+                  <code class="inline-code">7741</code>, or connect your own optional <strong>Tailscale Funnel</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div class="step-block">
+              <h3>Connect an MCP agent (Streamable HTTP)</h3>
+              <p>
+                Copy your local token from <strong>Agent &amp; Net</strong> inside Desknit and pass it via
+                <code class="inline-code">X-Desknit-Token</code>.
+              </p>
+              <div class="code-card">
+                <div class="code-header">
+                  <span class="code-label">mcpServers.json</span>
+                  <button class="copy-btn" type="button" data-copy-target="code-mcp-json">Copy JSON</button>
+                </div>
+                <pre><code id="code-mcp-json">{
+  "mcpServers": {
+    "desknit": {
+      "url": "http://127.0.0.1:7740/mcp",
+      "headers": {
+        "X-Desknit-Token": "&lt;local-api-token&gt;"
+      }
+    }
+  }
+}</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-meta">
+        <span><strong>Desknit</strong> · Released under the MIT License</span>
+        <span>Zero tracking, zero analytics, zero boot autostart. Static page with direct GitHub Releases links.</span>
+      </div>
+
+      <nav class="footer-links" aria-label="Footer links">
+        <a href="https://github.com/ziad-afifi/Desknit" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/ziad-afifi/Desknit/blob/main/docs/INSTALL.md" target="_blank" rel="noopener noreferrer">docs/INSTALL.md</a>
+        <a href="https://github.com/ziad-afifi/Desknit/blob/main/docs/TUNNELS_AND_AGENTS.md" target="_blank" rel="noopener noreferrer">docs/TUNNELS_AND_AGENTS.md</a>
+        <a href="https://github.com/ziad-afifi/Desknit/blob/main/ROADMAP_V2.md" target="_blank" rel="noopener noreferrer">ROADMAP_V2.md</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

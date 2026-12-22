@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 680" width="1120" height="680" role="img" aria-labelledby="enh-title enh-desc">
+  <title id="enh-title">Desknit Enhanced UI Preview</title>
+  <desc id="enh-desc">Refined Linear and Vercel-inspired Enhanced UI preview with subtle hairlines, structured inspector panel, and high-precision typography.</desc>
+  <defs>
+    <style>
+      .sans { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    </style>
+    <linearGradient id="accentGlow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0.0" />
+    </linearGradient>
+    <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0.02" />
+    </linearGradient>
+  </defs>
+
+  <!-- Window Frame -->
+  <rect x="1" y="1" width="1118" height="678" rx="12" fill="#0F1115" stroke="#303846" stroke-width="2" />
+
+  <!-- Top Bar -->
+  <rect x="2" y="2" width="1116" height="52" rx="10" fill="#14171D" />
+  <rect x="2" y="42" width="1116" height="12" fill="#14171D" />
+  <line x1="2" y1="54" x2="1118" y2="54" stroke="#232832" stroke-width="1" />
+
+  <!-- Window Controls + Brand -->
+  <circle cx="26" cy="28" r="5" fill="#E06C75" fill-opacity="0.65" />
+  <circle cx="44" cy="28" r="5" fill="#D4A14B" fill-opacity="0.65" />
+  <circle cx="62" cy="28" r="5" fill="#3FB984" fill-opacity="0.65" />
+  <rect x="86" y="17" width="22" height="22" rx="6" fill="#0F1115" stroke="#5E81F4" stroke-width="1.8" />
+  <line x1="93" y1="28" x2="101" y2="28" stroke="#5E81F4" stroke-width="1.8" stroke-linecap="round" />
+  <circle cx="92" cy="28" r="2.6" fill="#5E81F4" />
+  <circle cx="102" cy="28" r="2.6" fill="#5E81F4" />
+  <text x="118" y="33" class="sans" font-size="14" font-weight="600" fill="#E6E8EC">Desknit</text>
+  <rect x="176" y="19" width="70" height="18" rx="9" fill="#5E81F4" fill-opacity="0.14" stroke="#5E81F4" stroke-opacity="0.4" stroke-width="1" />
+  <text x="186" y="32" class="mono" font-size="9.5" fill="#7090F6">ENHANCED</text>
+
+  <!-- Inline Borderless Telemetry -->
+  <line x1="262" y1="18" x2="262" y2="38" stroke="#232832" stroke-width="1" />
+  <text x="278" y="32" class="mono" font-size="11" fill="#676F7E">CPU <tspan fill="#E6E8EC">1.9%</tspan>  ·  RAM <tspan fill="#3FB984">104 MB</tspan>  ·  Temp <tspan fill="#E6E8EC">52°C</tspan></text>
+
+  <!-- Ghost Nav Cluster -->
+  <text x="692" y="32" class="sans" font-size="11.5" font-weight="500" fill="#9AA1AE">YAML</text>
+  <text x="742" y="32" class="sans" font-size="11.5" font-weight="500" fill="#9AA1AE">Approvals</text>
+  <rect x="802" y="20" width="18" height="16" rx="8" fill="#D4A14B" fill-opacity="0.16" stroke="#D4A14B" stroke-opacity="0.4" stroke-width="1" />
+  <text x="808" y="32" class="mono" font-size="10" fill="#D4A14B">1</text>
+  <text x="836" y="32" class="sans" font-size="11.5" font-weight="500" fill="#9AA1AE">Activity</text>
+  <text x="896" y="32" class="sans" font-size="11.5" font-weight="500" fill="#9AA1AE">Agent &amp; Net</text>
+
+  <!-- Single Primary CTA -->
+  <rect x="980" y="15" width="90" height="26" rx="6" fill="#3B82F6" />
+  <text x="994" y="32" class="sans" font-size="11.5" font-weight="600" fill="#F4F6FA">Import Repo</text>
+  <circle cx="1090" cy="28" r="11" fill="#181C24" stroke="#2D3443" stroke-width="1" />
+  <path d="M1087 28a3 3 0 1 0 6 0 3 3 0 0 0-6 0z" fill="none" stroke="#9AA1AE" stroke-width="1.3" />
+
+  <!-- Narrow Icon Rail -->
+  <rect x="2" y="55" width="54" height="590" fill="#12151B" />
+  <line x1="56" y1="55" x2="56" y2="646" stroke="#232832" stroke-width="1" />
+  <rect x="13" y="72" width="32" height="32" rx="7" fill="#3B82F6" fill-opacity="0.14" stroke="#3B82F6" stroke-opacity="0.35" stroke-width="1" />
+  <rect x="22" y="81" width="14" height="14" rx="3" fill="none" stroke="#7090F6" stroke-width="1.5" />
+  <rect x="22" y="128" width="14" height="14" rx="3" fill="none" stroke="#676F7E" stroke-width="1.4" />
+  <circle cx="29" cy="175" r="7" fill="none" stroke="#676F7E" stroke-width="1.4" />
+  <path d="M23 220h12M23 226h8" stroke="#676F7E" stroke-width="1.5" stroke-linecap="round" />
+
+  <!-- Left Content Column -->
+  <line x1="612" y1="55" x2="612" y2="646" stroke="#232832" stroke-width="1" />
+
+  <!-- Compact Metric Strip -->
+  <rect x="74" y="72" width="166" height="62" rx="8" fill="#151820" stroke="#232832" stroke-width="1" />
+  <text x="88" y="92" class="sans" font-size="10.5" fill="#7E8695">ACTIVE ACTIONS</text>
+  <text x="88" y="119" class="mono" font-size="20" font-weight="600" fill="#E6E8EC">2<tspan font-size="13" fill="#676F7E"> / 6</tspan></text>
+  <circle cx="220" cy="90" r="4" fill="#3FB984" />
+
+  <rect x="252" y="72" width="166" height="62" rx="8" fill="#151820" stroke="#232832" stroke-width="1" />
+  <text x="266" y="92" class="sans" font-size="10.5" fill="#7E8695">MICRO-LLM VRAM</text>
+  <text x="266" y="119" class="mono" font-size="20" font-weight="600" fill="#E6E8EC">0<tspan font-size="12" fill="#676F7E"> MB (IDLE)</tspan></text>
+
+  <rect x="430" y="72" width="166" height="62" rx="8" fill="#151820" stroke="#232832" stroke-width="1" />
+  <text x="444" y="92" class="sans" font-size="10.5" fill="#7E8695">APPROVAL GATE</text>
+  <text x="444" y="119" class="mono" font-size="20" font-weight="600" fill="#D4A14B">1<tspan font-size="12" fill="#676F7E"> waiting</tspan></text>
+
+  <!-- Refined Section Card -->
+  <rect x="74" y="148" width="522" height="288" rx="10" fill="#151820" stroke="#232832" stroke-width="1" />
+  <rect x="74" y="148" width="522" height="44" rx="10" fill="#181C24" />
+  <line x1="74" y1="192" x2="596" y2="192" stroke="#232832" stroke-width="1" />
+  <text x="92" y="175" class="sans" font-size="13" font-weight="600" fill="#E6E8EC">webapp-api</text>
+  <text x="172" y="175" class="mono" font-size="11" fill="#676F7E">0→2 running · auto-detected</text>
+  <rect x="456" y="159" width="60" height="22" rx="5" fill="#3FB984" fill-opacity="0.12" stroke="#3FB984" stroke-opacity="0.3" stroke-width="1" />
+  <text x="468" y="174" class="sans" font-size="10.5" font-weight="500" fill="#3FB984">Run All</text>
+  <text x="530" y="174" class="sans" font-size="10.5" fill="#9AA1AE">+ Action</text>
+
+  <!-- Selected Highlight Row -->
+  <rect x="75" y="193" width="520" height="78" fill="url(#accentGlow)" />
+  <rect x="75" y="193" width="2.5" height="78" fill="#5E81F4" />
+  <circle cx="96" cy="222" r="4" fill="#3FB984" />
+  <text x="110" y="226" class="sans" font-size="13" font-weight="500" fill="#E6E8EC">Backend API Server</text>
+  <rect x="242" y="213" width="56" height="18" rx="4" fill="#12151B" stroke="#232832" stroke-width="1" />
+  <text x="251" y="226" class="mono" font-size="10" fill="#9AA1AE">backend</text>
+  <text x="110" y="249" class="mono" font-size="11" fill="#676F7E">.venv/bin/uvicorn <tspan fill="#9AA1AE">backend.main:app --port 8000</tspan></text>
+  <rect x="520" y="218" width="58" height="26" rx="6" fill="#E06C75" fill-opacity="0.12" stroke="#E06C75" stroke-opacity="0.35" stroke-width="1" />
+  <text x="536" y="235" class="sans" font-size="11" font-weight="500" fill="#E06C75">Stop</text>
+  <line x1="75" y1="271" x2="595" y2="271" stroke="#232832" stroke-width="1" />
+
+  <!-- Row 2 -->
+  <circle cx="96" cy="300" r="4" fill="#3FB984" />
+  <text x="110" y="304" class="sans" font-size="13" font-weight="500" fill="#E6E8EC">PostgreSQL Container</text>
+  <rect x="254" y="291" width="84" height="18" rx="4" fill="#6CB6C9" fill-opacity="0.12" stroke="#6CB6C9" stroke-opacity="0.3" stroke-width="1" />
+  <text x="263" y="304" class="mono" font-size="10" fill="#6CB6C9">chain · 2 steps</text>
+  <text x="110" y="327" class="mono" font-size="11" fill="#676F7E">docker compose up -d postgres</text>
+  <rect x="520" y="296" width="58" height="26" rx="6" fill="#E06C75" fill-opacity="0.12" stroke="#E06C75" stroke-opacity="0.35" stroke-width="1" />
+  <text x="536" y="313" class="sans" font-size="11" font-weight="500" fill="#E06C75">Stop</text>
+  <line x1="75" y1="349" x2="595" y2="349" stroke="#232832" stroke-width="1" />
+
+  <!-- Row 3 -->
+  <circle cx="96" cy="380" r="4" fill="none" stroke="#676F7E" stroke-width="1.5" />
+  <text x="110" y="384" class="sans" font-size="13" font-weight="500" fill="#C9CED8">Run Test Suite</text>
+  <rect x="210" y="371" width="60" height="18" rx="4" fill="#D4A14B" fill-opacity="0.12" stroke="#D4A14B" stroke-opacity="0.3" stroke-width="1" />
+  <text x="218" y="384" class="mono" font-size="10" fill="#D4A14B">one-shot</text>
+  <text x="110" y="407" class="mono" font-size="11" fill="#676F7E">.venv/bin/pytest -q</text>
+  <rect x="520" y="376" width="58" height="26" rx="6" fill="#3FB984" fill-opacity="0.12" stroke="#3FB984" stroke-opacity="0.3" stroke-width="1" />
+  <text x="538" y="393" class="sans" font-size="11" font-weight="500" fill="#3FB984">Run</text>
+
+  <!-- Agent & Tunnel Card -->
+  <rect x="74" y="452" width="522" height="172" rx="10" fill="#151820" stroke="#232832" stroke-width="1" />
+  <text x="92" y="480" class="sans" font-size="12" font-weight="600" fill="#E6E8EC">Agent Channel &amp; Remote Tunnel</text>
+  <rect x="486" y="464" width="92" height="22" rx="11" fill="#3FB984" fill-opacity="0.12" stroke="#3FB984" stroke-opacity="0.3" stroke-width="1" />
+  <text x="500" y="479" class="mono" font-size="10" fill="#3FB984">PORT 7741 ON</text>
+  <rect x="92" y="498" width="234" height="50" rx="7" fill="#0B0D10" stroke="#232832" stroke-width="1" />
+  <text x="106" y="517" class="sans" font-size="10.5" fill="#7E8695">MCP Endpoint (loopback)</text>
+  <text x="106" y="535" class="mono" font-size="11" fill="#E6E8EC">http://127.0.0.1:7740/mcp</text>
+  <rect x="342" y="498" width="236" height="50" rx="7" fill="#0B0D10" stroke="#232832" stroke-width="1" />
+  <text x="356" y="517" class="sans" font-size="10.5" fill="#7E8695">Cloudflare Quick Tunnel</text>
+  <text x="356" y="535" class="mono" font-size="11" fill="#7090F6">https://desknit-demo.trycloudflare.com</text>
+  <text x="92" y="582" class="sans" font-size="11" fill="#7E8695">LAN QR Pairing · 5 min single-use · rate-limited · zero login</text>
+  <path d="M92 604 Q160 590 220 598 T340 594 T460 596 T578 588 L578 614 L92 614 Z" fill="url(#sparkFill)" />
+  <path d="M92 604 Q160 590 220 598 T340 594 T460 596 T578 588" fill="none" stroke="#3B82F6" stroke-width="1.6" />
+
+  <!-- Right Pane: Refined Inspector + Logs -->
+  <rect x="613" y="55" width="505" height="44" fill="#14171D" />
+  <line x1="613" y1="99" x2="1118" y2="99" stroke="#232832" stroke-width="1" />
+  <text x="634" y="81" class="sans" font-size="12" font-weight="600" fill="#E6E8EC">Live Logs</text>
+  <line x1="634" y1="98" x2="692" y2="98" stroke="#5E81F4" stroke-width="2" />
+  <text x="716" y="81" class="sans" font-size="12" fill="#7E8695">Inspector</text>
+  <text x="794" y="81" class="sans" font-size="12" fill="#7E8695">MCP JSON</text>
+  <rect x="936" y="65" width="164" height="24" rx="6" fill="#0F1115" stroke="#232832" stroke-width="1" />
+  <text x="948" y="81" class="sans" font-size="11" fill="#676F7E">Filter output...</text>
+
+  <!-- Recessed Log Stream -->
+  <rect x="613" y="100" width="505" height="546" fill="#0B0D10" />
+  <g class="mono" font-size="11.5">
+    <text x="634" y="134" fill="#676F7E">22:41:02  <tspan fill="#6CB6C9">INFO</tspan>   Uvicorn listening · 127.0.0.1:8000</text>
+    <text x="634" y="158" fill="#676F7E">22:41:03  <tspan fill="#3FB984">OK</tspan>     SQLite WAL schema v4 ready</text>
+    <text x="634" y="182" fill="#676F7E">22:41:04  <tspan fill="#3FB984">OK</tspan>     Enhanced theme stylesheet mounted</text>
+    <text x="634" y="206" fill="#676F7E">22:41:12  <tspan fill="#9AA1AE">HTTP</tspan>   GET /api/sections 200  <tspan fill="#3FB984">1.4ms</tspan></text>
+    <text x="634" y="230" fill="#676F7E">22:41:24  <tspan fill="#7090F6">MCP</tspan>    tool:get_system_health → 200 OK</text>
+    <text x="634" y="254" fill="#676F7E">22:41:29  <tspan fill="#D4A14B">GATE</tspan>   approval #14 awaiting click</text>
+  </g>
+
+  <!-- Embedded Code Card -->
+  <rect x="634" y="294" width="464" height="196" rx="8" fill="#12151B" stroke="#232832" stroke-width="1" />
+  <rect x="634" y="294" width="464" height="34" rx="8" fill="#181C24" />
+  <line x1="634" y1="328" x2="1098" y2="328" stroke="#232832" stroke-width="1" />
+  <text x="648" y="315" class="mono" font-size="11" fill="#9AA1AE">mcpServers.json</text>
+  <rect x="1034" y="301" width="52" height="20" rx="4" fill="#1F2532" stroke="#343B49" stroke-width="1" />
+  <text x="1046" y="315" class="sans" font-size="10" fill="#E6E8EC">Copy</text>
+  <g class="mono" font-size="11.2">
+    <text x="650" y="352" fill="#9AA1AE">{</text>
+    <text x="666" y="372" fill="#6CB6C9">"mcpServers"<tspan fill="#9AA1AE">: {</tspan></text>
+    <text x="682" y="392" fill="#6CB6C9">"desknit"<tspan fill="#9AA1AE">: {</tspan></text>
+    <text x="698" y="412" fill="#6CB6C9">"url"<tspan fill="#9AA1AE">: </tspan><tspan fill="#E6E8EC">"http://127.0.0.1:7740/mcp"</tspan><tspan fill="#9AA1AE">,</tspan></text>
+    <text x="698" y="432" fill="#6CB6C9">"headers"<tspan fill="#9AA1AE">: { </tspan><tspan fill="#E6E8EC">"X-Desknit-Token": "&lt;token&gt;"</tspan><tspan fill="#9AA1AE"> }</tspan></text>
+    <text x="682" y="452" fill="#9AA1AE">}</text>
+    <text x="666" y="472" fill="#9AA1AE">}</text>
+  </g>
+
+  <!-- Subtle Security Strip -->
+  <rect x="634" y="512" width="464" height="110" rx="8" fill="#151820" stroke="#232832" stroke-width="1" />
+  <text x="652" y="540" class="sans" font-size="12" font-weight="600" fill="#E6E8EC">3-Tier Safe Privilege Model</text>
+  <text x="652" y="564" class="mono" font-size="11" fill="#3FB984">● Tier 1  <tspan fill="#9AA1AE">Docker group (no sudo)</tspan></text>
+  <text x="652" y="584" class="mono" font-size="11" fill="#6CB6C9">● Tier 2  <tspan fill="#9AA1AE">desknit-root-helper (4-action allowlist)</tspan></text>
+  <text x="652" y="604" class="mono" font-size="11" fill="#D4A14B">● Tier 3  <tspan fill="#9AA1AE">Interactive pkexec / Windows UAC on click</tspan></text>
+
+  <!-- Status Bar -->
+  <rect x="2" y="646" width="1116" height="32" rx="10" fill="#14171D" />
+  <line x1="2" y1="646" x2="1118" y2="646" stroke="#232832" stroke-width="1" />
+  <circle cx="22" cy="662" r="3.5" fill="#5E81F4" />
+  <text x="34" y="666" class="mono" font-size="10.5" fill="#9AA1AE">127.0.0.1:7740 · Enhanced UI (Opt-in) · ~104 MB RSS</text>
+  <text x="900" y="666" class="mono" font-size="10.5" fill="#676F7E">autostart: disabled · no Electron</text>
+</svg>
