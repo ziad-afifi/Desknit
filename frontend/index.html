@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Desknit — Local Control Center</title>
   <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/setup_modal.css">
 </head>
 <body>
   <header class="topbar" aria-label="Desknit top bar">
@@ -17,6 +18,7 @@
       </svg>
       <span class="brand-title">Desknit</span>
     </div>
+    <div id="topbar-view-slot" class="topbar-view-slot" aria-hidden="true"></div>
 
     <div class="telemetry-strip" role="status" aria-live="polite" aria-label="System telemetry">
       <span class="telemetry-item" id="telemetry-cpu">CPU --%</span>
@@ -394,6 +396,17 @@
           </div>
         </div>
 
+        <div class="field">
+          <label for="ui-mode-select">Interface Mode</label>
+          <div class="settings-ui-mode-row">
+            <select id="ui-mode-select" class="input">
+              <option value="lite">Lite (Low RAM, Default)</option>
+              <option value="enhanced">Enhanced</option>
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-open-setup-wizard">Setup Wizard…</button>
+          </div>
+        </div>
+
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-close-modal="llm-settings-modal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btn-llm-settings-save">Save Settings</button>
@@ -659,6 +672,40 @@
               </div>
             </div>
 
+            <div id="tunnel-install-cf-row" class="tunnel-helper-row hidden">
+              <span class="tunnel-helper-text">Official <code class="mono">cloudflared</code> binary is not installed yet.</span>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-tunnel-install-cf">Download Official cloudflared (~35 MB)</button>
+            </div>
+
+            <details id="tunnel-named-token-details" class="tunnel-named-details">
+              <summary class="tunnel-named-summary">Named Persistent Cloudflare Token (Optional)</summary>
+              <div class="tunnel-named-body">
+                <p class="tunnel-helper-text" id="tunnel-named-token-status">No named token saved (Quick Tunnel default).</p>
+                <div class="input-group">
+                  <input type="password" id="tunnel-named-token-input" class="input mono" autocomplete="off" placeholder="Paste Cloudflare tunnel token">
+                  <button type="button" class="btn btn-sm btn-secondary" id="btn-tunnel-save-token">Save Token</button>
+                  <button type="button" class="btn btn-sm btn-danger" id="btn-tunnel-clear-token">Clear Token</button>
+                </div>
+                <label class="checkbox-inline" for="tunnel-use-named-token">
+                  <input type="checkbox" id="tunnel-use-named-token">
+                  <span>Use named persistent tunnel token when starting cloudflared</span>
+                </label>
+              </div>
+            </details>
+
+            <div id="tunnel-tailscale-box" class="tunnel-ts-box hidden">
+              <div class="tunnel-ts-row">
+                <span class="tunnel-helper-text">Tailscale status: <strong id="tunnel-ts-state">Checking…</strong></span>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-tunnel-ts-connect">Connect Tailscale (tailscale up)</button>
+              </div>
+              <div id="tunnel-ts-login-wrap" class="net-url-bar hidden">
+                <span class="net-kv-key">Login URL</span>
+                <input type="text" id="tunnel-ts-login-url" class="input mono" readonly aria-label="Tailscale login URL">
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-tunnel-ts-copy-url">Copy URL</button>
+              </div>
+              <p class="tunnel-helper-text hidden" id="tunnel-ts-message"></p>
+            </div>
+
             <div id="tunnel-public-wrap" class="net-url-bar hidden">
               <span class="net-kv-key">Public URL</span>
               <code class="mono net-value-box" id="tunnel-public-url"></code>
@@ -724,6 +771,56 @@
             <button type="button" class="btn btn-primary" id="btn-yaml-import">Import YAML</button>
           </div>
         </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="setup-modal" role="dialog" aria-modal="true" aria-labelledby="setup-modal-title">
+    <div class="modal setup-modal-dialog">
+      <div class="modal-header">
+        <h2 id="setup-modal-title">Welcome to Desknit — First-Run Setup</h2>
+        <button type="button" class="btn-icon" data-close-modal="setup-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="setup-modal-intro">Choose how you want to power the optional Desknit assistant. You can change this anytime in Settings.</p>
+        <div class="setup-cards-grid">
+          <div class="setup-card">
+            <div class="setup-card-head">
+              <h3 class="setup-card-title">Use Local Ollama</h3>
+              <span class="setup-status-pill" id="setup-ollama-status">Checking…</span>
+            </div>
+            <p class="setup-card-desc">Run locally with zero API fees and RAM-aware auto-unload.</p>
+            <div class="setup-cmd-box">
+              <code class="mono setup-cmd-code" id="setup-ollama-cmd">ollama create desknit-worker -f ollama/Modelfile.desknit-worker</code>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-setup-copy-ollama-cmd">Copy Command</button>
+            </div>
+            <div class="setup-card-actions">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-setup-use-ollama">Use Ollama &amp; Continue</button>
+            </div>
+          </div>
+
+          <div class="setup-card">
+            <div class="setup-card-head">
+              <h3 class="setup-card-title">External OpenAI-Compatible API Key</h3>
+              <span class="setup-status-pill" id="setup-extkey-status">Not configured</span>
+            </div>
+            <p class="setup-card-desc">Connect OpenRouter, NVIDIA, OpenAI, or any compatible endpoint. Keys stay in owner-only secrets.json.</p>
+            <div class="setup-card-actions">
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-setup-configure-ext">Configure API Key</button>
+            </div>
+          </div>
+
+          <div class="setup-card">
+            <div class="setup-card-head">
+              <h3 class="setup-card-title">Skip LLM for Now (Cockpit-Only Mode)</h3>
+              <span class="setup-status-pill is-ready">0 MB LLM RAM</span>
+            </div>
+            <p class="setup-card-desc">Use quick actions, live logs, sequential chains, approvals, and tunnels with the LLM turned off.</p>
+            <div class="setup-card-actions">
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-setup-skip-llm">Skip &amp; Use Cockpit Only</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>

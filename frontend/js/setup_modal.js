@@ -1,0 +1,218 @@
+/**
+ * Decoupled First-Run Setup modal controller & dynamic UI Mode theme loader.
+ * Injects /themes/enhanced/theme.css ONLY when ui_mode === "enhanced" so lite mode stays 0 KB overhead.
+ * Zero unsafe HTML sinks, zero browser dialogs, zero external CDN requests.
+ */
+
+import { copyText } from "/js/clipboard.js";
+
+const ENHANCED_THEME_LINK_ID = "desknit-enhanced-theme";
+const ENHANCED_THEME_HREF = "/themes/enhanced/theme.css";
+const OLLAMA_CREATE_CMD = "ollama create desknit-worker -f ollama/Modelfile.desknit-worker";
+
+function applyUiMode(uiMode) {
+  const mode = uiMode === "enhanced" ? "enhanced" : "lite";
+  const existing = document.getElementById(ENHANCED_THEME_LINK_ID);
+
+  if (mode === "enhanced") {
+    if (!existing) {
+      const link = document.createElement("link");
+      link.id = ENHANCED_THEME_LINK_ID;
+      link.rel = "stylesheet";
+      link.href = ENHANCED_THEME_HREF;
+      document.head.appendChild(link);
+    }
+  } else if (existing) {
+    existing.remove();
+  }
+
+  document.documentElement.dataset.uiMode = mode;
+}
+
+export function createSetupController({
+  apiRequest,
+  showToast,
+  openModal,
+  closeModal,
+  openSettingsForExternalApi,
+  onLlmStatusChanged,
+}) {
+  const el = {
+    modal: document.getElementById("setup-modal"),
+    ollamaStatusPill: document.getElementById("setup-ollama-status"),
+    ollamaCmdText: document.getElementById("setup-ollama-cmd"),
+    btnCopyOllamaCmd: document.getElementById("btn-setup-copy-ollama-cmd"),
+    btnUseOllama: document.getElementById("btn-setup-use-ollama"),
+    extKeyPill: document.getElementById("setup-extkey-status"),
+    btnConfigureExtKey: document.getElementById("btn-setup-configure-ext"),
+    btnSkipLlm: document.getElementById("btn-setup-skip-llm"),
+    uiModeSelect: document.getElementById("ui-mode-select"),
+    btnOpenWizard: document.getElementById("btn-open-setup-wizard"),
+  };
+
+  function setStatusPill(pillEl, text, variant) {
+    if (!pillEl) return;
+    pillEl.textContent = text;
+    pillEl.className = variant ? `setup-status-pill ${variant}` : "setup-status-pill";
+  }
+
+  function renderSetupStatus(status) {
+    if (!status) return;
+    if (status.ollama_reachable && status.desknit_worker_ready) {
+      setStatusPill(el.ollamaStatusPill, "Ollama & worker ready", "is-ready");
+    } else if (status.ollama_reachable) {
+      setStatusPill(el.ollamaStatusPill, "Ollama running (model missing)", "is-warn");
+    } else {
+      setStatusPill(el.ollamaStatusPill, "Ollama not running", "");
+    }
+
+    if (status.has_external_api_key) {
+      setStatusPill(el.extKeyPill, "API key saved", "is-ready");
+    } else {
+      setStatusPill(el.extKeyPill, "Not configured", "");
+    }
+  }
+
+  async function refreshSetupStatus() {
+    try {
+      const status = await apiRequest("/api/setup/status");
+      renderSetupStatus(status);
+      return status;
+    } catch (err) {
+      if (err?.status === 403) {
+        // First-run setup wizard is restricted to the local loopback desktop window.
+        return null;
+      }
+      setStatusPill(el.ollamaStatusPill, "Status unavailable", "");
+      return null;
+    }
+  }
+
+  async function openSetupModal() {
+    if (!el.modal) return;
+    const status = await refreshSetupStatus();
+    if (status === null) return;
+    openModal(el.modal);
+  }
+
+  async function handleUiModeChange() {
+    if (!el.uiModeSelect) return;
+    const nextMode = el.uiModeSelect.value === "enhanced" ? "enhanced" : "lite";
+    try {
+      const updated = await apiRequest("/api/ui/settings", {
+        method: "PATCH",
+        body: { ui_mode: nextMode },
+      });
+      const resolvedMode = updated?.ui_mode || nextMode;
+      applyUiMode(resolvedMode);
+      el.uiModeSelect.value = resolvedMode;
+      showToast(`Interface mode set to ${resolvedMode}`, "success");
+    } catch (err) {
+      showToast(`Failed to update interface mode: ${err.message}`, "error");
+    }
+  }
+
+  async function handleUseOllama() {
+    if (el.btnUseOllama) el.btnUseOllama.disabled = true;
+    try {
+      await apiRequest("/api/llm/settings", {
+        method: "PATCH",
+        body: { provider_mode: "ollama", llm_enabled: true },
+      });
+      await apiRequest("/api/ui/settings", {
+        method: "PATCH",
+        body: { onboarding_completed: true },
+      });
+      if (el.modal) closeModal(el.modal);
+      if (onLlmStatusChanged) await onLlmStatusChanged();
+      showToast("Configured Local Ollama mode", "success");
+    } catch (err) {
+      showToast(`Setup failed: ${err.message}`, "error");
+    } finally {
+      if (el.btnUseOllama) el.btnUseOllama.disabled = false;
+    }
+  }
+
+  async function handleConfigureExternal() {
+    if (el.btnConfigureExtKey) el.btnConfigureExtKey.disabled = true;
+    try {
+      await apiRequest("/api/ui/settings", {
+        method: "PATCH",
+        body: { onboarding_completed: true },
+      });
+      if (el.modal) closeModal(el.modal);
+      if (openSettingsForExternalApi) await openSettingsForExternalApi();
+    } catch (err) {
+      showToast(`Setup failed: ${err.message}`, "error");
+    } finally {
+      if (el.btnConfigureExtKey) el.btnConfigureExtKey.disabled = false;
+    }
+  }
+
+  async function handleSkipLlm() {
+    if (el.btnSkipLlm) el.btnSkipLlm.disabled = true;
+    try {
+      const res = await apiRequest("/api/setup/skip-llm", { method: "POST" });
+      if (el.modal) closeModal(el.modal);
+      if (onLlmStatusChanged) await onLlmStatusChanged(res?.llm_status);
+      showToast("Cockpit-only mode enabled (LLM off)", "info");
+    } catch (err) {
+      showToast(`Setup failed: ${err.message}`, "error");
+    } finally {
+      if (el.btnSkipLlm) el.btnSkipLlm.disabled = false;
+    }
+  }
+
+  function bindEvents() {
+    if (el.ollamaCmdText) {
+      el.ollamaCmdText.textContent = OLLAMA_CREATE_CMD;
+    }
+    if (el.btnCopyOllamaCmd) {
+      el.btnCopyOllamaCmd.addEventListener("click", async () => {
+        const ok = await copyText(OLLAMA_CREATE_CMD);
+        showToast(ok ? "Ollama command copied" : "Copy failed", ok ? "success" : "error");
+      });
+    }
+    if (el.btnUseOllama) {
+      el.btnUseOllama.addEventListener("click", handleUseOllama);
+    }
+    if (el.btnConfigureExtKey) {
+      el.btnConfigureExtKey.addEventListener("click", handleConfigureExternal);
+    }
+    if (el.btnSkipLlm) {
+      el.btnSkipLlm.addEventListener("click", handleSkipLlm);
+    }
+    if (el.uiModeSelect) {
+      el.uiModeSelect.addEventListener("change", handleUiModeChange);
+    }
+    if (el.btnOpenWizard) {
+      el.btnOpenWizard.addEventListener("click", () => {
+        void openSetupModal();
+      });
+    }
+  }
+
+  async function init() {
+    bindEvents();
+    try {
+      const ui = await apiRequest("/api/ui/settings");
+      const mode = ui?.ui_mode === "enhanced" ? "enhanced" : "lite";
+      applyUiMode(mode);
+      if (el.uiModeSelect) {
+        el.uiModeSelect.value = mode;
+      }
+      if (!ui?.onboarding_completed) {
+        await openSetupModal();
+      }
+    } catch {
+      // Keep default lite mode if UI settings cannot be fetched during startup.
+      applyUiMode("lite");
+    }
+  }
+
+  return {
+    init,
+    openSetupModal,
+    applyUiMode,
+  };
+}

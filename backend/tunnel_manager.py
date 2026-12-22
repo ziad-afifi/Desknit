@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -20,6 +21,8 @@ from backend.api import routes_agent
 from backend.config import DEFAULT_TUNNEL_PROVIDER, REMOTE_TUNNEL_PORT, VALID_TUNNEL_PROVIDERS
 from backend.db import Database
 from backend.os_adapters import OSAdapter
+from backend.secrets_store import mask_secret
+from backend.tool_installer import CLOUDFLARED_TOKEN_SECRET_KEY, find_cloudflared
 
 _CLOUDFLARED_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 _TAILSCALE_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.ts\.net[^\s]*")
@@ -110,6 +113,8 @@ class TunnelManager:
         process_launcher: Callable[[list[str]], Awaitable[Any]] | None = None,
         server_factory: Callable[[ASGIApp, str, int], Any] | None = None,
         url_wait_timeout: float = 6.0,
+        secrets_store: Any = None,
+        bin_dir: Path | None = None,
     ) -> None:
         self.parent_app = parent_app
         self.db = db
@@ -119,6 +124,8 @@ class TunnelManager:
         self._process_launcher = process_launcher or _default_process_launcher
         self._server_factory = server_factory or _default_server_factory
         self._url_wait_timeout = url_wait_timeout
+        self._secrets_store = secrets_store
+        self._bin_dir = bin_dir
 
         self._server: Any = None
         self._server_task: asyncio.Task[Any] | None = None
@@ -127,6 +134,7 @@ class TunnelManager:
         self._url_event: asyncio.Event | None = None
         self._public_url: str | None = None
         self._active_provider: str | None = None
+        self._active_secret_token: str | None = None
         self._error: str | None = None
         self._recent_lines: collections.deque[str] = collections.deque(maxlen=10)
 
@@ -141,8 +149,49 @@ class TunnelManager:
             return provider
         return DEFAULT_TUNNEL_PROVIDER
 
-    def _build_command(self, provider: str, binary: str) -> tuple[list[str], re.Pattern[str]]:
+    def _get_secrets_store(self) -> Any:
+        if self._secrets_store is not None:
+            return self._secrets_store
+        return getattr(self.parent_app.state, "secrets_store", None)
+
+    def _get_named_token(self) -> str | None:
+        store = self._get_secrets_store()
+        if store is None or not hasattr(store, "get_secret"):
+            return None
+        try:
+            value = store.get_secret(CLOUDFLARED_TOKEN_SECRET_KEY)
+        except Exception:
+            return None
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    def _resolve_binary(self, provider: str) -> str | None:
         if provider == "cloudflared":
+            return find_cloudflared(which_fn=self._which, bin_dir=self._bin_dir)
+        return self._which(provider)
+
+    def _redact(self, text: str) -> str:
+        # Never leak the named tunnel token in buffered output or error strings.
+        token = self._active_secret_token
+        if token and token in text:
+            return text.replace(token, "[REDACTED]")
+        return text
+
+    def _build_command(
+        self,
+        provider: str,
+        binary: str,
+        *,
+        use_named_token: bool = False,
+        named_token: str | None = None,
+    ) -> tuple[list[str], re.Pattern[str]]:
+        if provider == "cloudflared":
+            if use_named_token:
+                if not named_token:
+                    raise ValueError("No named Cloudflare tunnel token is saved.")
+                return (
+                    [binary, "tunnel", "--no-autoupdate", "run", "--token", named_token],
+                    _CLOUDFLARED_URL_RE,
+                )
             return (
                 [
                     binary,
@@ -174,7 +223,7 @@ class TunnelManager:
                 line_bytes = await stream.readline()
                 if not line_bytes:
                     break
-                line = line_bytes.decode("utf-8", errors="replace").strip()
+                line = self._redact(line_bytes.decode("utf-8", errors="replace").strip())
                 if not line:
                     continue
                 self._recent_lines.append(line)
@@ -192,7 +241,12 @@ class TunnelManager:
         except Exception:
             pass
 
-    async def start(self, provider: str | None = None) -> dict[str, Any]:
+    async def start(
+        self,
+        provider: str | None = None,
+        *,
+        use_named_token: bool = False,
+    ) -> dict[str, Any]:
         """Start the isolated remote listener and tunnel CLI for the chosen provider."""
         if self.is_running:
             return self.get_status()
@@ -202,15 +256,23 @@ class TunnelManager:
             allowed = ", ".join(VALID_TUNNEL_PROVIDERS)
             raise ValueError(f"Invalid tunnel provider {chosen_provider!r}; expected: {allowed}")
 
-        binary = self._which(chosen_provider)
+        binary = self._resolve_binary(chosen_provider)
         if not binary:
             self._error = _INSTALL_HINTS[chosen_provider]
             raise RuntimeError(self._error)
+
+        named_token: str | None = None
+        if chosen_provider == "cloudflared" and use_named_token:
+            named_token = self._get_named_token()
+            if not named_token:
+                self._error = "No named Cloudflare tunnel token is saved."
+                raise ValueError(self._error)
 
         self._error = None
         self._public_url = None
         self._recent_lines.clear()
         self._active_provider = chosen_provider
+        self._active_secret_token = named_token
         self._url_event = asyncio.Event()
 
         remote_app = create_remote_agent_app(self.parent_app)
@@ -231,17 +293,24 @@ class TunnelManager:
                 self._server = None
                 self._server_task = None
                 self._active_provider = None
+                self._active_secret_token = None
                 self._error = str(exc) if exc else "Remote agent listener exited before starting"
                 raise RuntimeError(self._error)
             await asyncio.sleep(_STARTUP_POLL_INTERVAL_SEC)
 
-        argv, url_pattern = self._build_command(chosen_provider, binary)
+        argv, url_pattern = self._build_command(
+            chosen_provider,
+            binary,
+            use_named_token=use_named_token,
+            named_token=named_token,
+        )
         try:
             proc = await self._process_launcher(argv)
         except Exception as exc:
+            err_msg = self._redact(f"Failed to launch {chosen_provider}: {exc}")
             await self.stop()
-            self._error = f"Failed to launch {chosen_provider}: {exc}"
-            raise RuntimeError(self._error) from exc
+            self._error = err_msg
+            raise RuntimeError(self._error) from None
 
         self._process = proc
         self._reader_tasks = [
@@ -257,7 +326,7 @@ class TunnelManager:
             if proc.returncode is not None:
                 exit_code = proc.returncode
                 # Capture output before stop() clears _recent_lines so the error stays actionable.
-                tail = "\n".join(self._recent_lines).strip()
+                tail = self._redact("\n".join(self._recent_lines).strip())
                 await self.stop()
                 self._error = (
                     f"{chosen_provider} exited early with code {exit_code}: {tail}"
@@ -269,7 +338,7 @@ class TunnelManager:
 
         if proc.returncode is not None:
             exit_code = proc.returncode
-            tail = "\n".join(self._recent_lines).strip()
+            tail = self._redact("\n".join(self._recent_lines).strip())
             await self.stop()
             self._error = (
                 f"{chosen_provider} exited early with code {exit_code}: {tail}"
@@ -315,6 +384,7 @@ class TunnelManager:
         self._public_url = None
         self._recent_lines.clear()
         self._active_provider = None
+        self._active_secret_token = None
         self._url_event = None
         return self.get_status()
 
@@ -322,13 +392,18 @@ class TunnelManager:
         """Return tunnel status and local CLI availability."""
         provider = self._active_provider or self._get_configured_provider()
         enabled = self.is_running
+        cf_path = self._resolve_binary("cloudflared")
+        named_token = self._get_named_token()
         return {
             "enabled": enabled,
             "provider": provider,
             "public_url": self._public_url if enabled else None,
             "recent_output": "\n".join(self._recent_lines),
             "remote_port": self.remote_port,
-            "cloudflared_installed": self._which("cloudflared") is not None,
+            "cloudflared_installed": cf_path is not None,
+            "cloudflared_path": cf_path,
+            "has_named_token": bool(named_token),
+            "named_token_masked": mask_secret(named_token) if named_token else None,
             "tailscale_installed": self._which("tailscale") is not None,
             "error": self._error,
         }

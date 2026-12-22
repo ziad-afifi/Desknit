@@ -5,17 +5,34 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from backend.api.auth import LANAuthManager, require_loopback_desktop
-from backend.config import FRONTEND_DIR, LAN_SESSION_COOKIE_NAME, LAN_SESSION_TTL_SEC
+from backend.config import (
+    FRONTEND_DIR,
+    LAN_SESSION_COOKIE_NAME,
+    LAN_SESSION_TTL_SEC,
+    OLLAMA_DEFAULT_BASE_URL,
+)
 from backend.db import Database
 from backend.lan_manager import LANManager
+from backend.secrets_store import SecretsStore
+from backend.tool_installer import (
+    CLOUDFLARED_TOKEN_SECRET_KEY,
+    download_cloudflared,
+    get_tailscale_status,
+    start_tailscale_login,
+)
 from backend.tunnel_manager import TunnelManager
 
 router = APIRouter(tags=["network-and-lan"])
+
+_EXTERNAL_API_KEY_SECRET = "external_api_key"
+_OLLAMA_PROBE_TIMEOUT_SEC = 1.5
+_WORKER_MODEL_PREFIXES = ("desknit-worker", "qwen2.5-coder:3b")
 
 
 class LANLoginRequest(BaseModel):
@@ -34,6 +51,12 @@ class TunnelConfigRequest(BaseModel):
 class TunnelToggleRequest(BaseModel):
     enabled: bool
     provider: Literal["cloudflared", "tailscale"] | None = None
+    use_named_token: bool = False
+
+
+class TunnelTokenRequest(BaseModel):
+    token: str | None = None
+    clear: bool = False
 
 
 def _client_ip(request: Request) -> str:
@@ -56,6 +79,25 @@ def _get_lan_manager(request: Request) -> LANManager:
 
 def _get_tunnel_manager(request: Request) -> TunnelManager:
     return request.app.state.tunnel_manager
+
+
+def _get_secrets_store(request: Request) -> SecretsStore:
+    return request.app.state.secrets_store
+
+
+def _normalize_base_url(raw_url: str) -> str:
+    cleaned = (raw_url or OLLAMA_DEFAULT_BASE_URL).strip().rstrip("/")
+    if not cleaned.startswith(("http://", "https://")):
+        cleaned = f"http://{cleaned}"
+    return cleaned
+
+
+def _model_matches_worker(model_name: str) -> bool:
+    name = model_name.strip().lower()
+    for prefix in _WORKER_MODEL_PREFIXES:
+        if name == prefix or name.startswith(f"{prefix}:"):
+            return True
+    return False
 
 
 def _get_ui_dir(request: Request) -> Path:
@@ -344,7 +386,10 @@ async def tunnel_toggle(payload: TunnelToggleRequest, request: Request) -> dict[
         if payload.provider is not None and not tunnel_manager.is_running:
             _get_db(request).update_network_settings({"tunnel_provider": payload.provider})
         try:
-            tunnel_status = await tunnel_manager.start(provider=payload.provider)
+            tunnel_status = await tunnel_manager.start(
+                provider=payload.provider,
+                use_named_token=payload.use_named_token,
+            )
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -354,3 +399,134 @@ async def tunnel_toggle(payload: TunnelToggleRequest, request: Request) -> dict[
 
     tunnel_status = await tunnel_manager.stop()
     return {"tunnel": tunnel_status}
+
+
+@router.post("/api/network/tunnel/install-cloudflared")
+async def tunnel_install_cloudflared(request: Request) -> dict[str, Any]:
+    require_loopback_desktop(request)
+    try:
+        install_result = await download_cloudflared()
+    except ValueError as exc:
+        _record_audit(
+            request,
+            caller_identity="User",
+            token_scope="desktop",
+            endpoint_or_tool="tunnel.install_cloudflared",
+            arguments={},
+            audit_status="error",
+            detail=str(exc),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except (httpx.HTTPError, OSError, RuntimeError) as exc:
+        _record_audit(
+            request,
+            caller_identity="User",
+            token_scope="desktop",
+            endpoint_or_tool="tunnel.install_cloudflared",
+            arguments={},
+            audit_status="error",
+            detail=str(exc),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to download cloudflared: {exc}",
+        ) from exc
+
+    _record_audit(
+        request,
+        caller_identity="User",
+        token_scope="desktop",
+        endpoint_or_tool="tunnel.install_cloudflared",
+        arguments={"bytes": install_result.get("bytes"), "sha256": install_result.get("sha256")},
+        audit_status="ok",
+    )
+    return {
+        "install": install_result,
+        "tunnel": _get_tunnel_manager(request).get_status(),
+    }
+
+
+@router.put("/api/network/tunnel/token")
+async def tunnel_update_token(payload: TunnelTokenRequest, request: Request) -> dict[str, Any]:
+    require_loopback_desktop(request)
+    secrets_store = _get_secrets_store(request)
+    if payload.clear:
+        secrets_store.delete_secret(CLOUDFLARED_TOKEN_SECRET_KEY)
+    elif payload.token is not None and payload.token.strip():
+        secrets_store.set_secret(CLOUDFLARED_TOKEN_SECRET_KEY, payload.token.strip())
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide a non-empty token or set clear=true",
+        )
+    # Never echo the plaintext token back in the HTTP response.
+    return {"tunnel": _get_tunnel_manager(request).get_status()}
+
+
+@router.get("/api/network/tunnel/tailscale-status")
+async def tunnel_tailscale_status(request: Request) -> dict[str, Any]:
+    require_loopback_desktop(request)
+    return await get_tailscale_status()
+
+
+@router.post("/api/network/tunnel/tailscale-up")
+async def tunnel_tailscale_up(request: Request) -> dict[str, Any]:
+    require_loopback_desktop(request)
+    return await start_tailscale_login()
+
+
+@router.get("/api/setup/status")
+async def setup_status(request: Request) -> dict[str, Any]:
+    require_loopback_desktop(request)
+    db = _get_db(request)
+    secrets_store = _get_secrets_store(request)
+    llm_settings = db.get_llm_settings()
+    base_url = _normalize_base_url(llm_settings.get("ollama_base_url", OLLAMA_DEFAULT_BASE_URL))
+
+    ollama_reachable = False
+    worker_ready = False
+    try:
+        # Disable trust_env so local loopback probes never detour through HTTP_PROXY.
+        async with httpx.AsyncClient(
+            timeout=_OLLAMA_PROBE_TIMEOUT_SEC,
+            trust_env=False,
+        ) as client:
+            res = await client.get(f"{base_url}/api/tags")
+            if res.status_code == 200:
+                ollama_reachable = True
+                body = res.json()
+                models = body.get("models") if isinstance(body, dict) else None
+                if isinstance(models, list):
+                    for item in models:
+                        if isinstance(item, dict):
+                            name = str(item.get("name") or item.get("model") or "")
+                            if name and _model_matches_worker(name):
+                                worker_ready = True
+                                break
+    except Exception:
+        ollama_reachable = False
+        worker_ready = False
+
+    return {
+        "ollama_reachable": ollama_reachable,
+        "desknit_worker_ready": worker_ready,
+        "has_external_api_key": secrets_store.has_secret(_EXTERNAL_API_KEY_SECRET),
+        "ui": db.get_ui_settings(),
+    }
+
+
+@router.post("/api/setup/skip-llm")
+async def setup_skip_llm(request: Request) -> dict[str, Any]:
+    require_loopback_desktop(request)
+    db = _get_db(request)
+    llm_manager = request.app.state.llm_manager
+    await llm_manager.set_enabled(False)
+    ui = db.update_ui_settings({"onboarding_completed": True})
+    return {
+        "ok": True,
+        "ui": ui,
+        "llm_status": await llm_manager.get_status(),
+    }

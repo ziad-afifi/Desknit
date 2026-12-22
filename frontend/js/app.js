@@ -3,6 +3,7 @@ import { createApprovalsController } from "/js/approvals.js";
 import { createChatController } from "/js/chat.js";
 import { LogViewer } from "/js/logs.js";
 import { createNetworkController } from "/js/network.js";
+import { createSetupController } from "/js/setup_modal.js";
 import { createYamlModalController } from "/js/yaml_modal.js";
 
 const VALID_CATEGORIES = [
@@ -41,6 +42,7 @@ let approvalsController = null;
 let activityController = null;
 let networkController = null;
 let yamlModalController = null;
+let setupController = null;
 
 function cacheElements() {
   el.telemetryCpu = document.getElementById("telemetry-cpu");
@@ -1669,6 +1671,25 @@ async function init() {
     openApprovalsModal: (options) => approvalsController.openApprovalsModal(options),
   });
   await chatController.init();
+
+  setupController = createSetupController({
+    apiRequest,
+    showToast,
+    openModal,
+    closeModal,
+    openSettingsForExternalApi: async () => {
+      await chatController.openSettingsModal();
+      const modeSelect = document.getElementById("settings-provider-mode");
+      if (modeSelect) {
+        modeSelect.value = "external";
+        modeSelect.dispatchEvent(new Event("change"));
+      }
+    },
+    onLlmStatusChanged: async () => {
+      await chatController.refreshStatus({ silent: true });
+    },
+  });
+  await setupController.init();
 
   try {
     await loadSections({ preserveSelection: false });

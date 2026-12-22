@@ -73,9 +73,13 @@ export function createNetworkController({
       recent_output: "",
       remote_port: 7741,
       cloudflared_installed: false,
+      cloudflared_path: null,
+      has_named_token: false,
+      named_token_masked: null,
       tailscale_installed: false,
       error: null,
     },
+    tailscaleStatus: null,
     sessions: [],
     pairing: null,
     oneTimeLanPassword: null,
@@ -151,6 +155,21 @@ export function createNetworkController({
     tunnelOutputBox: document.getElementById("tunnel-output-box"),
     tunnelOutputPre: document.getElementById("tunnel-output-pre"),
     tunnelErrorBox: document.getElementById("tunnel-error-box"),
+    tunnelInstallCfRow: document.getElementById("tunnel-install-cf-row"),
+    btnTunnelInstallCf: document.getElementById("btn-tunnel-install-cf"),
+    tunnelNamedTokenDetails: document.getElementById("tunnel-named-token-details"),
+    tunnelNamedTokenStatus: document.getElementById("tunnel-named-token-status"),
+    tunnelNamedTokenInput: document.getElementById("tunnel-named-token-input"),
+    btnTunnelSaveToken: document.getElementById("btn-tunnel-save-token"),
+    btnTunnelClearToken: document.getElementById("btn-tunnel-clear-token"),
+    tunnelUseNamedToken: document.getElementById("tunnel-use-named-token"),
+    tunnelTailscaleBox: document.getElementById("tunnel-tailscale-box"),
+    tunnelTsState: document.getElementById("tunnel-ts-state"),
+    btnTunnelTsConnect: document.getElementById("btn-tunnel-ts-connect"),
+    tunnelTsLoginWrap: document.getElementById("tunnel-ts-login-wrap"),
+    tunnelTsLoginUrl: document.getElementById("tunnel-ts-login-url"),
+    btnTunnelTsCopyUrl: document.getElementById("btn-tunnel-ts-copy-url"),
+    tunnelTsMessage: document.getElementById("tunnel-ts-message"),
   };
 
   function updateStatusDot() {
@@ -379,6 +398,37 @@ export function createNetworkController({
     }
     renderCliPill(el.cliCloudflaredStatus, Boolean(state.tunnel.cloudflared_installed));
     renderCliPill(el.cliTailscaleStatus, Boolean(state.tunnel.tailscale_installed));
+
+    const provider = el.tunnelProviderSelect
+      ? el.tunnelProviderSelect.value
+      : state.tunnel.provider || "cloudflared";
+
+    if (el.tunnelInstallCfRow) {
+      el.tunnelInstallCfRow.classList.toggle("hidden", Boolean(state.tunnel.cloudflared_installed));
+    }
+
+    const hasToken = Boolean(state.tunnel.has_named_token);
+    if (el.tunnelNamedTokenStatus) {
+      el.tunnelNamedTokenStatus.textContent = hasToken
+        ? `Saved token: ${state.tunnel.named_token_masked || "••••••••"}`
+        : "No named token saved (Quick Tunnel default).";
+    }
+    if (el.btnTunnelClearToken) {
+      el.btnTunnelClearToken.disabled = !hasToken;
+    }
+    if (el.tunnelUseNamedToken) {
+      el.tunnelUseNamedToken.disabled = !hasToken || enabled;
+      if (!hasToken) {
+        el.tunnelUseNamedToken.checked = false;
+      }
+    }
+    if (el.tunnelNamedTokenDetails) {
+      el.tunnelNamedTokenDetails.classList.toggle("hidden", provider !== "cloudflared");
+    }
+    if (el.tunnelTailscaleBox) {
+      el.tunnelTailscaleBox.classList.toggle("hidden", provider !== "tailscale");
+    }
+    renderTailscaleState();
 
     const hasUrl = Boolean(enabled && state.tunnel.public_url);
     if (el.tunnelPublicWrap) {
@@ -642,6 +692,140 @@ export function createNetworkController({
     }
   }
 
+  function renderTailscaleState() {
+    if (!el.tunnelTsState) return;
+    const ts = state.tailscaleStatus;
+    if (!ts) {
+      el.tunnelTsState.textContent = state.tunnel.tailscale_installed ? "Unknown" : "Not installed";
+      if (el.btnTunnelTsConnect) {
+        el.btnTunnelTsConnect.disabled = !state.tunnel.tailscale_installed;
+      }
+      return;
+    }
+    if (!ts.installed) {
+      el.tunnelTsState.textContent = "Not installed";
+      if (el.btnTunnelTsConnect) el.btnTunnelTsConnect.disabled = true;
+    } else if (ts.logged_in) {
+      const dns = ts.dns_name ? ` (${ts.dns_name})` : "";
+      el.tunnelTsState.textContent = `Logged in${dns}`;
+      if (el.btnTunnelTsConnect) el.btnTunnelTsConnect.disabled = false;
+    } else {
+      el.tunnelTsState.textContent = "Not logged in";
+      if (el.btnTunnelTsConnect) el.btnTunnelTsConnect.disabled = false;
+    }
+  }
+
+  async function fetchTailscaleStatus() {
+    try {
+      const data = await apiRequest("/api/network/tunnel/tailscale-status");
+      state.tailscaleStatus = data || null;
+      renderTailscaleState();
+    } catch {
+      state.tailscaleStatus = null;
+      renderTailscaleState();
+    }
+  }
+
+  function confirmInstallCloudflared() {
+    openConfirmModal(
+      "Download the official cloudflared binary (~35 MB) from GitHub Releases into Desknit's local bin directory?",
+      async () => {
+        if (el.btnTunnelInstallCf) {
+          el.btnTunnelInstallCf.disabled = true;
+          el.btnTunnelInstallCf.textContent = "Downloading…";
+        }
+        try {
+          const data = await apiRequest("/api/network/tunnel/install-cloudflared", {
+            method: "POST",
+          });
+          if (data?.tunnel) state.tunnel = { ...state.tunnel, ...data.tunnel, error: null };
+          renderTunnel();
+          showToast("cloudflared installed successfully", "success");
+        } finally {
+          if (el.btnTunnelInstallCf) {
+            el.btnTunnelInstallCf.disabled = false;
+            el.btnTunnelInstallCf.textContent = "Download Official cloudflared (~35 MB)";
+          }
+        }
+      }
+    );
+  }
+
+  async function saveNamedTunnelToken() {
+    const rawToken = el.tunnelNamedTokenInput ? el.tunnelNamedTokenInput.value.trim() : "";
+    if (!rawToken) {
+      showToast("Paste a Cloudflare tunnel token first", "error");
+      return;
+    }
+    if (el.btnTunnelSaveToken) el.btnTunnelSaveToken.disabled = true;
+    try {
+      const data = await apiRequest("/api/network/tunnel/token", {
+        method: "PUT",
+        body: { token: rawToken },
+      });
+      if (el.tunnelNamedTokenInput) el.tunnelNamedTokenInput.value = "";
+      if (data?.tunnel) state.tunnel = { ...state.tunnel, ...data.tunnel };
+      renderTunnel();
+      showToast("Named Cloudflare tunnel token saved", "success");
+    } catch (err) {
+      showToast(`Failed to save token: ${err.message}`, "error");
+    } finally {
+      if (el.btnTunnelSaveToken) el.btnTunnelSaveToken.disabled = false;
+    }
+  }
+
+  async function clearNamedTunnelToken() {
+    if (el.btnTunnelClearToken) el.btnTunnelClearToken.disabled = true;
+    try {
+      const data = await apiRequest("/api/network/tunnel/token", {
+        method: "PUT",
+        body: { clear: true },
+      });
+      if (data?.tunnel) state.tunnel = { ...state.tunnel, ...data.tunnel };
+      renderTunnel();
+      showToast("Named Cloudflare tunnel token cleared", "info");
+    } catch (err) {
+      showToast(`Failed to clear token: ${err.message}`, "error");
+    } finally {
+      if (el.btnTunnelClearToken) {
+        el.btnTunnelClearToken.disabled = !state.tunnel.has_named_token;
+      }
+    }
+  }
+
+  async function connectTailscale() {
+    if (el.btnTunnelTsConnect) {
+      el.btnTunnelTsConnect.disabled = true;
+      el.btnTunnelTsConnect.textContent = "Connecting…";
+    }
+    if (el.tunnelTsLoginWrap) el.tunnelTsLoginWrap.classList.add("hidden");
+    if (el.tunnelTsMessage) {
+      el.tunnelTsMessage.textContent = "";
+      el.tunnelTsMessage.classList.add("hidden");
+    }
+    try {
+      const res = await apiRequest("/api/network/tunnel/tailscale-up", {
+        method: "POST",
+      });
+      if (res?.login_url && el.tunnelTsLoginWrap && el.tunnelTsLoginUrl) {
+        el.tunnelTsLoginUrl.value = res.login_url;
+        el.tunnelTsLoginWrap.classList.remove("hidden");
+      }
+      if (res?.message && el.tunnelTsMessage) {
+        el.tunnelTsMessage.textContent = res.message;
+        el.tunnelTsMessage.classList.remove("hidden");
+      }
+      await fetchTailscaleStatus();
+    } catch (err) {
+      showToast(`Tailscale connect failed: ${err.message}`, "error");
+    } finally {
+      if (el.btnTunnelTsConnect) {
+        el.btnTunnelTsConnect.disabled = false;
+        el.btnTunnelTsConnect.textContent = "Connect Tailscale (tailscale up)";
+      }
+    }
+  }
+
   async function updateTunnelProvider() {
     if (!el.tunnelProviderSelect) return;
     const provider = el.tunnelProviderSelect.value;
@@ -652,6 +836,9 @@ export function createNetworkController({
       });
       if (data?.tunnel) state.tunnel = { ...state.tunnel, ...data.tunnel, error: null };
       renderTunnel();
+      if (provider === "tailscale") {
+        void fetchTailscaleStatus();
+      }
       showToast(`Tunnel provider saved: ${provider}`, "success");
     } catch (err) {
       showToast(`Failed to save tunnel provider: ${err.message}`, "error");
@@ -662,12 +849,15 @@ export function createNetworkController({
   async function toggleTunnel() {
     const nextEnabled = !state.tunnel.enabled;
     const provider = el.tunnelProviderSelect ? el.tunnelProviderSelect.value : state.tunnel.provider;
+    const useNamedToken = Boolean(
+      provider === "cloudflared" && el.tunnelUseNamedToken && el.tunnelUseNamedToken.checked
+    );
     if (el.btnTunnelToggle) el.btnTunnelToggle.disabled = true;
     setInlineError(el.tunnelErrorBox, "");
     try {
       const data = await apiRequest("/api/network/tunnel/toggle", {
         method: "POST",
-        body: { enabled: nextEnabled, provider },
+        body: { enabled: nextEnabled, provider, use_named_token: useNamedToken },
       });
       if (data?.tunnel) state.tunnel = { ...state.tunnel, ...data.tunnel };
       renderTunnel();
@@ -690,7 +880,11 @@ export function createNetworkController({
     openModal(el.modal);
     const allowed = await fetchNetworkStatus({ silent: true });
     if (!allowed) return;
-    await Promise.all([fetchTokens(), fetchLanSessions()]);
+    const tasks = [fetchTokens(), fetchLanSessions()];
+    if (state.tunnel.provider === "tailscale") {
+      tasks.push(fetchTailscaleStatus());
+    }
+    await Promise.all(tasks);
   }
 
   function closeNetworkModal() {
@@ -802,6 +996,25 @@ export function createNetworkController({
       el.btnTunnelCopyUrl.addEventListener("click", async () => {
         const ok = await copyText(state.tunnel.public_url || "");
         showToast(ok ? "Public tunnel URL copied" : "Copy failed", ok ? "success" : "error");
+      });
+    }
+    if (el.btnTunnelInstallCf) {
+      el.btnTunnelInstallCf.addEventListener("click", confirmInstallCloudflared);
+    }
+    if (el.btnTunnelSaveToken) {
+      el.btnTunnelSaveToken.addEventListener("click", saveNamedTunnelToken);
+    }
+    if (el.btnTunnelClearToken) {
+      el.btnTunnelClearToken.addEventListener("click", clearNamedTunnelToken);
+    }
+    if (el.btnTunnelTsConnect) {
+      el.btnTunnelTsConnect.addEventListener("click", connectTailscale);
+    }
+    if (el.btnTunnelTsCopyUrl) {
+      el.btnTunnelTsCopyUrl.addEventListener("click", async () => {
+        const url = el.tunnelTsLoginUrl ? el.tunnelTsLoginUrl.value : "";
+        const ok = await copyText(url);
+        showToast(ok ? "Tailscale login URL copied" : "Copy failed", ok ? "success" : "error");
       });
     }
   }
