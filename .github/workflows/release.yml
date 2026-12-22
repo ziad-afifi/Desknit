@@ -1,0 +1,162 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run tests and lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package with dev dependencies
+        run: python -m pip install --upgrade pip && pip install ".[dev]"
+
+      - name: Run pytest
+        run: pytest -q
+
+      - name: Run ruff check
+        run: ruff check .
+
+  build-ubuntu:
+    name: Build Ubuntu .deb
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GI/WebKit runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-gi \
+            gir1.2-gtk-3.0 \
+            gir1.2-webkit2-4.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and PyInstaller
+        run: python -m pip install --upgrade pip && pip install . pyinstaller
+
+      - name: Build PyInstaller --onedir bundle
+        run: pyinstaller --noconfirm --clean packaging/pyinstaller/desknit.spec
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' pyproject.toml | head -n 1)"
+          fi
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build Debian package
+        run: |
+          ./packaging/ubuntu/build_deb.sh \
+            --version "${{ steps.version.outputs.version }}" \
+            --out dist/desknit-ubuntu-amd64.deb
+
+      - name: Upload Ubuntu .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desknit-ubuntu-amd64
+          path: dist/desknit-ubuntu-amd64.deb
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows installer
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and PyInstaller
+        run: python -m pip install --upgrade pip && pip install . pyinstaller
+
+      - name: Build PyInstaller --onedir bundle
+        run: pyinstaller --noconfirm --clean packaging/pyinstaller/desknit.spec
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $ver = $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            $match = Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            $ver = $match.Matches[0].Groups[1].Value
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          iscc /DMyAppVersion=${{ steps.version.outputs.version }} packaging\windows\desknit.iss
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Force packaging\windows\Output\Desknit-Setup-Windows.exe dist\Desknit-Setup-Windows.exe
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Desknit-Setup-Windows
+          path: dist/Desknit-Setup-Windows.exe
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    # Gate publishing to v* tags so manual workflow_dispatch runs validate builds without failing gh-release.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - build-ubuntu
+      - build-windows
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Ubuntu artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: desknit-ubuntu-amd64
+          path: release-assets
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Desknit-Setup-Windows
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum Desknit-Setup-Windows.exe desknit-ubuntu-amd64.deb > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/Desknit-Setup-Windows.exe
+            release-assets/desknit-ubuntu-amd64.deb
+            release-assets/SHA256SUMS.txt
