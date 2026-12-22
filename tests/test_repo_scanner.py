@@ -319,3 +319,236 @@ def test_integration_with_database_bulk_create(tmp_path: Path) -> None:
     persisted_cmds = {a["start_cmd"] for a in section["actions"]}
     expected_cmds = {a["start_cmd"] for a in scan["actions"]}
     assert persisted_cmds == expected_cmds
+
+
+def test_static_site_detection_and_port_increment(tmp_path: Path) -> None:
+    for subdir in ("docs", "website", "frontend", "app", "marketing"):
+        (tmp_path / subdir).mkdir()
+        (tmp_path / subdir / "index.html").write_text("<html></html>\n", encoding="utf-8")
+
+    # app/ is owned by a Node bundler and must be skipped.
+    (tmp_path / "app" / "package.json").write_text(
+        json.dumps({"name": "app", "scripts": {"dev": "vite"}}),
+        encoding="utf-8",
+    )
+    # marketing/ is not in _STATIC_SITE_DIRS, so vercel.json qualifies it.
+    (tmp_path / "marketing" / "vercel.json").write_text("{}", encoding="utf-8")
+
+    result = scan_repository(tmp_path)
+    assert "static-web" in result["detected_stack"]
+
+    by_name = {a["name"]: a for a in result["actions"]}
+    # Sorted directory order: docs -> 8080, marketing -> 8081, website -> 8082.
+    assert by_name["Preview: docs"]["start_cmd"] == "python -m http.server 8080 --directory docs"
+    assert by_name["Preview: docs"]["category"] == "preview"
+    assert by_name["Preview: docs"]["cwd"] == str(tmp_path.resolve())
+    assert by_name["Preview: docs"]["source"] == "docs/index.html"
+    assert by_name["Preview: docs"]["is_one_shot"] is False
+
+    assert (
+        by_name["Preview: marketing"]["start_cmd"]
+        == "python -m http.server 8081 --directory marketing"
+    )
+    assert by_name["Preview: marketing"]["source"] == "marketing/index.html"
+
+    assert (
+        by_name["Preview: website"]["start_cmd"]
+        == "python -m http.server 8082 --directory website"
+    )
+    assert by_name["Preview: website"]["source"] == "website/index.html"
+
+    assert "Preview: frontend" not in by_name
+    assert "Preview: app" not in by_name
+
+
+def test_root_static_site_only_when_standalone(tmp_path: Path) -> None:
+    standalone = tmp_path / "standalone"
+    standalone.mkdir()
+    (standalone / "index.html").write_text("<html></html>\n", encoding="utf-8")
+
+    standalone_res = scan_repository(standalone)
+    _assert_action_schema(standalone_res, standalone)
+    assert standalone_res["detected_stack"] == ["static-web"]
+    cmds = _by_cmd(standalone_res)
+    assert "python -m http.server 8080" in cmds
+    assert cmds["python -m http.server 8080"]["name"] == "Preview: Static Site"
+    assert cmds["python -m http.server 8080"]["category"] == "preview"
+    assert cmds["python -m http.server 8080"]["source"] == "index.html"
+    assert cmds["python -m http.server 8080"]["is_one_shot"] is False
+
+    node_root = tmp_path / "node_root"
+    node_root.mkdir()
+    (node_root / "index.html").write_text("<html></html>\n", encoding="utf-8")
+    (node_root / "package.json").write_text(
+        json.dumps({"scripts": {"dev": "vite"}}),
+        encoding="utf-8",
+    )
+    node_res = scan_repository(node_root)
+    assert "static-web" not in node_res["detected_stack"]
+    assert all(a["name"] != "Preview: Static Site" for a in node_res["actions"])
+
+    py_web_root = tmp_path / "py_web_root"
+    py_web_root.mkdir()
+    (py_web_root / "index.html").write_text("<html></html>\n", encoding="utf-8")
+    (py_web_root / "pyproject.toml").write_text(
+        '[project]\nname = "api"\ndependencies = ["fastapi"]\n',
+        encoding="utf-8",
+    )
+    py_res = scan_repository(py_web_root)
+    assert "static-web" not in py_res["detected_stack"]
+    assert all(a["name"] != "Preview: Static Site" for a in py_res["actions"])
+
+
+def test_python_scripts_and_ruff_detection(tmp_path: Path) -> None:
+    venv_bin = tmp_path / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").write_text("", encoding="utf-8")
+    (venv_bin / "my-app").write_text("", encoding="utf-8")
+
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[project]
+name = "demo"
+dependencies = []
+
+[project.scripts]
+my-app = "demo.main:main"
+demo-seed = "demo.seed:run"
+demo-lint = "demo.lint:check"
+weird = "not a module"
+
+[tool.ruff]
+line-length = 100
+""",
+        encoding="utf-8",
+    )
+
+    result = scan_repository(tmp_path)
+    _assert_action_schema(result, tmp_path)
+    by_name = {a["name"]: a for a in result["actions"]}
+
+    expected_py = str(Path(".venv") / "bin" / "python")
+    expected_bin = str(Path(".venv") / "bin" / "my-app")
+
+    assert by_name["CLI: my-app"]["start_cmd"] == expected_bin
+    assert by_name["CLI: my-app"]["category"] == "custom"
+    assert by_name["CLI: my-app"]["is_one_shot"] is False
+
+    assert by_name["CLI: demo-seed"]["start_cmd"] == f"{expected_py} -m demo.seed"
+    assert by_name["CLI: demo-seed"]["is_one_shot"] is True
+
+    assert by_name["CLI: demo-lint"]["start_cmd"] == f"{expected_py} -m demo.lint"
+    assert by_name["CLI: demo-lint"]["is_one_shot"] is True
+
+    assert by_name["CLI: weird"]["start_cmd"] == "weird"
+    assert by_name["CLI: weird"]["is_one_shot"] is False
+
+    assert by_name["Lint: ruff"]["start_cmd"] == f"{expected_py} -m ruff check ."
+    assert by_name["Lint: ruff"]["category"] == "custom"
+    assert by_name["Lint: ruff"]["is_one_shot"] is True
+
+    # Also detect ruff via optional dev dependency without [tool.ruff].
+    dep_only = tmp_path / "dep_only"
+    dep_only.mkdir()
+    (dep_only / "pyproject.toml").write_text(
+        '[project]\nname = "d"\n[project.optional-dependencies]\ndev = ["ruff"]\n',
+        encoding="utf-8",
+    )
+    dep_res = scan_repository(dep_only)
+    dep_by_name = {a["name"]: a for a in dep_res["actions"]}
+    assert dep_by_name["Lint: ruff"]["start_cmd"] == "python -m ruff check ."
+    assert dep_by_name["Lint: ruff"]["is_one_shot"] is True
+
+
+def test_nested_subprojects_monorepo(tmp_path: Path) -> None:
+    # Root venv inherited by api/
+    root_venv_py = tmp_path / ".venv" / "bin" / "python"
+    root_venv_py.parent.mkdir(parents=True)
+    root_venv_py.write_text("", encoding="utf-8")
+
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (frontend / "package.json").write_text(
+        json.dumps(
+            {
+                "dependencies": {"react": "^18.0.0"},
+                "scripts": {"dev": "vite", "build": "vite build"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    api = tmp_path / "api"
+    api.mkdir()
+    (api / "main.py").write_text("app = object()\n", encoding="utf-8")
+    (api / "pyproject.toml").write_text(
+        """
+[project]
+name = "api"
+dependencies = ["fastapi"]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+api-cli = "api.cli:main"
+""",
+        encoding="utf-8",
+    )
+
+    infra = tmp_path / "infra"
+    infra.mkdir()
+    (infra / "compose.yaml").write_text(
+        "services:\n  postgres:\n    image: postgres:16\n",
+        encoding="utf-8",
+    )
+
+    website = tmp_path / "website"
+    website.mkdir()
+    (website / "index.html").write_text("<html></html>\n", encoding="utf-8")
+
+    result = scan_repository(tmp_path)
+    assert "node:pnpm" in result["detected_stack"]
+    assert "python" in result["detected_stack"]
+    assert "docker-compose" in result["detected_stack"]
+    assert "static-web" in result["detected_stack"]
+
+    by_name = {a["name"]: a for a in result["actions"]}
+    inherited_py = str(Path("..") / ".venv" / "bin" / "python")
+
+    assert by_name["frontend: dev"]["cwd"] == str(frontend.resolve())
+    assert by_name["frontend: dev"]["source"] == "frontend/package.json"
+    assert by_name["frontend: dev"]["category"] == "frontend"
+    assert by_name["frontend: dev"]["start_cmd"] == "pnpm run dev"
+
+    assert by_name["api: FastAPI"]["cwd"] == str(api.resolve())
+    assert by_name["api: FastAPI"]["source"] == "api/pyproject.toml"
+    assert by_name["api: FastAPI"]["start_cmd"] == f"{inherited_py} -m uvicorn main:app --reload"
+    assert by_name["api: pytest"]["start_cmd"] == f"{inherited_py} -m pytest"
+    assert by_name["api: Lint: ruff"]["start_cmd"] == f"{inherited_py} -m ruff check ."
+    assert by_name["api: CLI: api-cli"]["start_cmd"] == f"{inherited_py} -m api.cli"
+
+    assert by_name["infra: Docker Compose Up"]["cwd"] == str(infra.resolve())
+    assert by_name["infra: Docker Compose Up"]["source"] == "infra/compose.yaml"
+    assert by_name["infra: Docker: postgres"]["category"] == "container"
+
+    assert by_name["Preview: website"]["cwd"] == str(tmp_path.resolve())
+    assert by_name["Preview: website"]["source"] == "website/index.html"
+    assert by_name["Preview: website"]["category"] == "preview"
+
+
+def test_scan_desknit_repo_layout() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    result = scan_repository(repo_root)
+
+    assert "python" in result["detected_stack"]
+    assert "static-web" in result["detected_stack"]
+
+    by_name = {a["name"]: a for a in result["actions"]}
+    assert "Backend: FastAPI" in by_name
+    assert "CLI: desknit" in by_name
+    assert "CLI: desknit-mcp" in by_name
+    assert "Tests: pytest" in by_name
+    assert "Lint: ruff" in by_name
+    assert "Preview: website" in by_name

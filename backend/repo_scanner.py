@@ -58,6 +58,37 @@ _COMMON_MAKE_TARGETS = {
 _LONG_RUNNING_MAKE_TARGETS = {"dev", "run", "start", "serve", "up", "watch"}
 _SEED_EXTENSIONS = {".py", ".js", ".ts", ".sh"}
 _IGNORED_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
+_NESTED_IGNORED_DIRS = _IGNORED_DIRS | {
+    "build",
+    "dist",
+    "out",
+    "tests",
+    "test",
+    "scripts",
+    "seeds",
+    "packaging",
+}
+_STATIC_SITE_DIRS = ("website", "site", "public", "www", "landing", "docs")
+_STATIC_HOST_MARKERS = ("vercel.json", "netlify.toml", "CNAME", "404.html")
+_STATIC_EXCLUDED_SUBDIRS = _NESTED_IGNORED_DIRS | {"frontend", "templates"}
+_STATIC_BASE_PORT = 8080
+_VENV_SCRIPT_CANDIDATES = (
+    (".venv", "bin", ""),
+    (".venv", "Scripts", ".exe"),
+    ("venv", "bin", ""),
+    ("venv", "Scripts", ".exe"),
+)
+_SCRIPT_TARGET_MODULE_RE = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_.]*):")
+_ONE_SHOT_SCRIPT_TOKENS = (
+    "check",
+    "lint",
+    "fmt",
+    "format",
+    "seed",
+    "migrate",
+    "test",
+    "build",
+)
 _DEP_NAME_SPLIT_RE = re.compile(r"[<>=!~;\[\s@]")
 
 
@@ -96,12 +127,57 @@ def _make_action(
     }
 
 
-def _detect_python_executable(root: Path) -> str:
+def _find_venv_python_rel(root: Path) -> Path | None:
     for parts in _VENV_PYTHON_CANDIDATES:
         candidate = root.joinpath(*parts)
         if candidate.is_file():
-            return _quote_if_spaces(str(candidate.relative_to(root)))
+            return candidate.relative_to(root)
+    return None
+
+
+def _detect_python_executable(
+    root: Path,
+    fallback_venv_root: Path | None = None,
+) -> str:
+    rel = _find_venv_python_rel(root)
+    if rel is not None:
+        return _quote_if_spaces(str(rel))
+    if fallback_venv_root is not None:
+        fallback_rel = _find_venv_python_rel(fallback_venv_root)
+        if fallback_rel is not None:
+            return _quote_if_spaces(str(Path("..") / fallback_rel))
     return "python"
+
+
+def _find_venv_script_rel(root: Path, script_name: str) -> Path | None:
+    for venv_dir, bin_dir, suffix in _VENV_SCRIPT_CANDIDATES:
+        candidate = root / venv_dir / bin_dir / f"{script_name}{suffix}"
+        if candidate.is_file():
+            return candidate.relative_to(root)
+    return None
+
+
+def _resolve_python_script_cmd(
+    script_name: str,
+    target: str,
+    target_dir: Path,
+    py: str,
+    fallback_venv_root: Path | None = None,
+) -> str:
+    # Prefer an installed console script in the project's own venv, then parent venv.
+    rel = _find_venv_script_rel(target_dir, script_name)
+    if rel is not None:
+        return _quote_if_spaces(str(rel))
+    if fallback_venv_root is not None:
+        fallback_rel = _find_venv_script_rel(fallback_venv_root, script_name)
+        if fallback_rel is not None:
+            return _quote_if_spaces(str(Path("..") / fallback_rel))
+
+    # Fall back to `python -m <module>` when the entry point matches module.path:attr.
+    match = _SCRIPT_TARGET_MODULE_RE.match(target.strip())
+    if match:
+        return f"{py} -m {match.group(1)}"
+    return shlex.quote(script_name)
 
 
 def _normalize_dep_name(spec: str) -> str | None:
@@ -116,6 +192,9 @@ def _detect_docker_compose(
     root: Path,
     tags: list[str],
     actions: list[dict[str, Any]],
+    *,
+    name_prefix: str | None = None,
+    source_prefix: str | None = None,
 ) -> None:
     compose_path = next(
         (root / name for name in _COMPOSE_FILENAMES if (root / name).is_file()),
@@ -133,12 +212,13 @@ def _detect_docker_compose(
     if not isinstance(data, dict):
         return
 
-    source = compose_path.name
+    source = f"{source_prefix}/{compose_path.name}" if source_prefix else compose_path.name
     cwd = str(root)
+    up_name = f"{name_prefix}: Docker Compose Up" if name_prefix else "Docker Compose Up"
     _add_tag(tags, "docker-compose")
     actions.append(
         _make_action(
-            name="Docker Compose Up",
+            name=up_name,
             category="container",
             start_cmd="docker compose up",
             stop_cmd="docker compose down",
@@ -157,9 +237,14 @@ def _detect_docker_compose(
         if not service:
             continue
         quoted = shlex.quote(service)
+        svc_label = (
+            f"{name_prefix}: Docker: {service}"
+            if name_prefix
+            else f"Docker: {service}"
+        )
         actions.append(
             _make_action(
-                name=f"Docker: {service}",
+                name=svc_label,
                 category="container",
                 start_cmd=f"docker compose up {quoted}",
                 stop_cmd=f"docker compose stop {quoted}",
@@ -195,6 +280,9 @@ def _detect_node(
     root: Path,
     tags: list[str],
     actions: list[dict[str, Any]],
+    *,
+    name_prefix: str | None = None,
+    source_prefix: str | None = None,
 ) -> None:
     package_json = root / "package.json"
     if not package_json.is_file():
@@ -225,6 +313,7 @@ def _detect_node(
 
     dev_category = _infer_node_dev_category(data)
     cwd = str(root)
+    source = f"{source_prefix}/package.json" if source_prefix else "package.json"
 
     for script_name in selected_names:
         lower = script_name.lower()
@@ -244,25 +333,34 @@ def _detect_node(
             category = "custom"
             is_one_shot = True
 
+        action_name = (
+            f"{name_prefix}: {script_name}"
+            if name_prefix
+            else f"Node: {script_name}"
+        )
         actions.append(
             _make_action(
-                name=f"Node: {script_name}",
+                name=action_name,
                 category=category,
                 start_cmd=f"{pm} run {shlex.quote(script_name)}",
                 cwd=cwd,
-                source="package.json",
+                source=source,
                 is_one_shot=is_one_shot,
             )
         )
 
 
-def _collect_pyproject_deps(pyproject_path: Path) -> set[str] | None:
+def _parse_pyproject(
+    pyproject_path: Path,
+) -> tuple[set[str], dict[str, str], bool] | None:
     try:
         data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
 
     deps: set[str] = set()
+    scripts: dict[str, str] = {}
+    has_tool_ruff = False
 
     project = data.get("project")
     if isinstance(project, dict):
@@ -280,6 +378,12 @@ def _collect_pyproject_deps(pyproject_path: Path) -> set[str] | None:
                         if isinstance(item, str) and (name := _normalize_dep_name(item)):
                             deps.add(name)
 
+        proj_scripts = project.get("scripts")
+        if isinstance(proj_scripts, dict):
+            for script_name, target in proj_scripts.items():
+                if isinstance(script_name, str) and isinstance(target, str):
+                    scripts[script_name] = target
+
     tool = data.get("tool")
     if isinstance(tool, dict):
         poetry = tool.get("poetry")
@@ -289,8 +393,9 @@ def _collect_pyproject_deps(pyproject_path: Path) -> set[str] | None:
                 for key in poetry_deps:
                     if name := _normalize_dep_name(str(key)):
                         deps.add(name)
+        has_tool_ruff = isinstance(tool.get("ruff"), dict)
 
-    return deps
+    return deps, scripts, has_tool_ruff
 
 
 def _collect_requirements_deps(requirements_path: Path) -> set[str] | None:
@@ -320,7 +425,11 @@ def _detect_python(
     py: str,
     tags: list[str],
     actions: list[dict[str, Any]],
-) -> None:
+    *,
+    name_prefix: str | None = None,
+    source_prefix: str | None = None,
+    fallback_venv_root: Path | None = None,
+) -> bool:
     pyproject_path = root / "pyproject.toml"
     requirements_path = root / "requirements.txt"
     manage_py = root / "manage.py"
@@ -330,15 +439,18 @@ def _detect_python(
     has_manage_py = manage_py.is_file()
 
     if not (has_pyproject or has_requirements or has_manage_py):
-        return
+        return False
 
     deps: set[str] = set()
+    scripts: dict[str, str] = {}
+    has_tool_ruff = False
     has_valid_pyproject = False
     has_valid_requirements = False
 
     if has_pyproject:
-        pyproject_deps = _collect_pyproject_deps(pyproject_path)
-        if pyproject_deps is not None:
+        parsed = _parse_pyproject(pyproject_path)
+        if parsed is not None:
+            pyproject_deps, scripts, has_tool_ruff = parsed
             deps |= pyproject_deps
             has_valid_pyproject = True
     if has_requirements:
@@ -348,23 +460,27 @@ def _detect_python(
             has_valid_requirements = True
 
     if not (has_valid_pyproject or has_valid_requirements or has_manage_py):
-        return
+        return False
 
-    source = (
+    source_file = (
         "pyproject.toml"
         if has_valid_pyproject
         else "requirements.txt"
         if has_valid_requirements
         else "manage.py"
     )
+    source = f"{source_prefix}/{source_file}" if source_prefix else source_file
     cwd = str(root)
     _add_tag(tags, "python")
 
+    has_web_framework = False
+
     if "fastapi" in deps or "uvicorn" in deps:
+        has_web_framework = True
         app_target = _locate_asgi_app(root)
         actions.append(
             _make_action(
-                name="Backend: FastAPI",
+                name=f"{name_prefix}: FastAPI" if name_prefix else "Backend: FastAPI",
                 category="backend",
                 start_cmd=f"{py} -m uvicorn {app_target} --reload",
                 cwd=cwd,
@@ -374,9 +490,10 @@ def _detect_python(
         )
 
     if "django" in deps or has_manage_py:
+        has_web_framework = True
         actions.append(
             _make_action(
-                name="Backend: Django",
+                name=f"{name_prefix}: Django" if name_prefix else "Backend: Django",
                 category="backend",
                 start_cmd=f"{py} manage.py runserver",
                 cwd=cwd,
@@ -386,9 +503,10 @@ def _detect_python(
         )
 
     if "flask" in deps:
+        has_web_framework = True
         actions.append(
             _make_action(
-                name="Backend: Flask",
+                name=f"{name_prefix}: Flask" if name_prefix else "Backend: Flask",
                 category="backend",
                 start_cmd=f"{py} -m flask run --reload",
                 cwd=cwd,
@@ -397,10 +515,36 @@ def _detect_python(
             )
         )
 
+    for script_name, target in scripts.items():
+        cmd = _resolve_python_script_cmd(
+            script_name,
+            target,
+            root,
+            py,
+            fallback_venv_root=fallback_venv_root,
+        )
+        is_one_shot = any(
+            token in script_name.lower() for token in _ONE_SHOT_SCRIPT_TOKENS
+        )
+        actions.append(
+            _make_action(
+                name=(
+                    f"{name_prefix}: CLI: {script_name}"
+                    if name_prefix
+                    else f"CLI: {script_name}"
+                ),
+                category="custom",
+                start_cmd=cmd,
+                cwd=cwd,
+                source=source,
+                is_one_shot=is_one_shot,
+            )
+        )
+
     if "pytest" in deps or (root / "tests").is_dir():
         actions.append(
             _make_action(
-                name="Tests: pytest",
+                name=f"{name_prefix}: pytest" if name_prefix else "Tests: pytest",
                 category="tests",
                 start_cmd=f"{py} -m pytest",
                 cwd=cwd,
@@ -408,6 +552,151 @@ def _detect_python(
                 is_one_shot=True,
             )
         )
+
+    if "ruff" in deps or has_tool_ruff:
+        actions.append(
+            _make_action(
+                name=f"{name_prefix}: Lint: ruff" if name_prefix else "Lint: ruff",
+                category="custom",
+                start_cmd=f"{py} -m ruff check .",
+                cwd=cwd,
+                source=source,
+                is_one_shot=True,
+            )
+        )
+
+    return has_web_framework
+
+
+def _detect_static_sites(
+    root: Path,
+    py: str,
+    tags: list[str],
+    actions: list[dict[str, Any]],
+    *,
+    has_root_python_web: bool,
+) -> None:
+    # Increment ports across detected static previews so "Run All" avoids collisions.
+    next_port = _STATIC_BASE_PORT
+    found = False
+    cwd = str(root)
+
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        children = []
+
+    for subdir in children:
+        if (
+            not subdir.is_dir()
+            or subdir.name.startswith(".")
+            or subdir.name in _STATIC_EXCLUDED_SUBDIRS
+        ):
+            continue
+        # Skip Node-bundled directories; their package.json scripts own the dev/preview server.
+        if (subdir / "package.json").is_file():
+            continue
+        if not (subdir / "index.html").is_file():
+            continue
+
+        is_known_dir = subdir.name.lower() in _STATIC_SITE_DIRS
+        # Other dirs (like marketing/) qualify only with static-host markers so app templates
+        # or frontend/ assets without hosting config are not misidentified as standalone sites.
+        has_host_marker = any(
+            (subdir / marker).is_file() for marker in _STATIC_HOST_MARKERS
+        )
+        if not (is_known_dir or has_host_marker):
+            continue
+
+        found = True
+        actions.append(
+            _make_action(
+                name=f"Preview: {subdir.name}",
+                category="preview",
+                start_cmd=(
+                    f"{py} -m http.server {next_port}"
+                    f" --directory {_quote_if_spaces(subdir.name)}"
+                ),
+                cwd=cwd,
+                source=f"{subdir.name}/index.html",
+                is_one_shot=False,
+            )
+        )
+        next_port += 1
+
+    # Only treat root index.html as a standalone static site when no Node or Python
+    # web app owns the repository root.
+    if (
+        (root / "index.html").is_file()
+        and not (root / "package.json").is_file()
+        and not has_root_python_web
+    ):
+        found = True
+        actions.append(
+            _make_action(
+                name="Preview: Static Site",
+                category="preview",
+                start_cmd=f"{py} -m http.server {next_port}",
+                cwd=cwd,
+                source="index.html",
+                is_one_shot=False,
+            )
+        )
+
+    if found:
+        _add_tag(tags, "static-web")
+
+
+def _detect_nested_subprojects(
+    root: Path,
+    tags: list[str],
+    actions: list[dict[str, Any]],
+) -> None:
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return
+
+    for sub in children:
+        if (
+            not sub.is_dir()
+            or sub.name.startswith(".")
+            or sub.name in _NESTED_IGNORED_DIRS
+        ):
+            continue
+
+        _detect_docker_compose(
+            sub,
+            tags,
+            actions,
+            name_prefix=sub.name,
+            source_prefix=sub.name,
+        )
+
+        if (sub / "package.json").is_file():
+            _detect_node(
+                sub,
+                tags,
+                actions,
+                name_prefix=sub.name,
+                source_prefix=sub.name,
+            )
+
+        if (
+            (sub / "pyproject.toml").is_file()
+            or (sub / "requirements.txt").is_file()
+            or (sub / "manage.py").is_file()
+        ):
+            sub_py = _detect_python_executable(sub, fallback_venv_root=root)
+            _detect_python(
+                sub,
+                sub_py,
+                tags,
+                actions,
+                name_prefix=sub.name,
+                source_prefix=sub.name,
+                fallback_venv_root=root,
+            )
 
 
 def _detect_makefile(
@@ -555,7 +844,15 @@ def scan_repository(repo_path: Path | str) -> dict[str, Any]:
 
     _detect_docker_compose(root, tags, actions)
     _detect_node(root, tags, actions)
-    _detect_python(root, py, tags, actions)
+    has_root_python_web = _detect_python(root, py, tags, actions)
+    _detect_static_sites(
+        root,
+        py,
+        tags,
+        actions,
+        has_root_python_web=has_root_python_web,
+    )
+    _detect_nested_subprojects(root, tags, actions)
     _detect_makefile(root, tags, actions)
     _detect_seed_scripts(root, py, actions)
 
