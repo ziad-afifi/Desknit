@@ -13,6 +13,7 @@ from typing import Any
 from backend.config import (
     AUDIT_MAX_ARGS_CHARS,
     DEFAULT_TUNNEL_PROVIDER,
+    DEFAULT_UI_MODE,
     MAX_PINNED_MESSAGES,
     OLLAMA_DEFAULT_BASE_URL,
     OLLAMA_DEFAULT_KEEP_ALIVE,
@@ -30,6 +31,7 @@ from backend.config import (
     VALID_LLM_PROVIDER_MODES,
     VALID_RISK_LEVELS,
     VALID_TUNNEL_PROVIDERS,
+    VALID_UI_MODES,
 )
 
 _FORBIDDEN_SETTING_SUBSTRINGS = ("api_key", "secret", "token", "password")
@@ -254,7 +256,16 @@ def _serialize_audit_arguments(arguments: Any) -> str:
     return wrapped
 
 
+def _default_ui_settings() -> dict[str, Any]:
+    return {
+        "ui_mode": DEFAULT_UI_MODE,
+        "onboarding_completed": False,
+        "tour_completed": False,
+    }
+
+
 def _row_to_audit_log(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": int(row["id"]),
         "created_at": row["created_at"],
@@ -265,6 +276,10 @@ def _row_to_audit_log(row: sqlite3.Row) -> dict[str, Any]:
         "arguments_json": row["arguments_json"],
         "status": row["status"],
         "detail": row["detail"],
+        # V2 prep metadata columns added in migration v6; default to None on older rows/schemas.
+        "caller_id": row["caller_id"] if "caller_id" in keys else None,
+        "caller_pid": row["caller_pid"] if "caller_pid" in keys else None,
+        "caller_cwd": row["caller_cwd"] if "caller_cwd" in keys else None,
     }
 
 
@@ -593,6 +608,25 @@ class Database:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (5, _utc_now_iso()),
+                )
+            if 6 not in applied:
+                # Guard each ALTER TABLE idempotently so partially migrated DBs heal cleanly.
+                audit_columns = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(audit_logs)").fetchall()
+                }
+                for col_name, col_type in (
+                    ("caller_id", "TEXT"),
+                    ("caller_pid", "INTEGER"),
+                    ("caller_cwd", "TEXT"),
+                ):
+                    if col_name not in audit_columns:
+                        conn.execute(
+                            f"ALTER TABLE audit_logs ADD COLUMN {col_name} {col_type};"
+                        )
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (6, _utc_now_iso()),
                 )
 
             self._seed_demo_if_needed(conn)
@@ -1398,6 +1432,9 @@ class Database:
         arguments: Any = None,
         status: str = "ok",
         detail: str = "",
+        caller_id: str | None = None,
+        caller_pid: int | None = None,
+        caller_cwd: str | None = None,
     ) -> dict[str, Any]:
         """Insert a redacted, size-capped audit log entry."""
         clean_caller = _validate_audit_caller(caller_identity)
@@ -1411,9 +1448,10 @@ class Database:
                 """
                 INSERT INTO audit_logs (
                     created_at, caller_identity, token_scope, client_ip,
-                    endpoint_or_tool, arguments_json, status, detail
+                    endpoint_or_tool, arguments_json, status, detail,
+                    caller_id, caller_pid, caller_cwd
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now,
@@ -1424,6 +1462,9 @@ class Database:
                     arguments_json,
                     clean_status,
                     str(detail),
+                    caller_id,
+                    caller_pid,
+                    caller_cwd,
                 ),
             )
             row = conn.execute(
@@ -1603,3 +1644,59 @@ class Database:
                         (key, json.dumps(value), now),
                     )
         return self.get_network_settings()
+
+    # --- Dual UI Mode & Onboarding Settings ---
+
+    def get_ui_settings(self) -> dict[str, Any]:
+        """Return default UI settings merged with persisted app_settings overrides."""
+        settings = _default_ui_settings()
+        with self._connect() as conn:
+            rows = conn.execute("SELECT key, value_json FROM app_settings").fetchall()
+        for row in rows:
+            key = row["key"]
+            if key not in settings:
+                continue
+            try:
+                settings[key] = json.loads(row["value_json"])
+            except json.JSONDecodeError:
+                continue
+        return settings
+
+    def update_ui_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Validate and persist dual UI mode and onboarding flags, rejecting secret-like keys."""
+        defaults = _default_ui_settings()
+        validated: dict[str, Any] = {}
+
+        for key, value in updates.items():
+            lower_key = str(key).lower()
+            if any(part in lower_key for part in _FORBIDDEN_SETTING_SUBSTRINGS):
+                raise ValueError("Secrets must be stored in SecretsStore, not SQLite")
+            if key not in defaults:
+                continue
+            if key == "ui_mode":
+                if value not in VALID_UI_MODES:
+                    allowed = ", ".join(VALID_UI_MODES)
+                    raise ValueError(
+                        f"Invalid ui_mode {value!r}; expected one of: {allowed}"
+                    )
+                validated[key] = value
+            elif key in {"onboarding_completed", "tour_completed"}:
+                if not isinstance(value, bool):
+                    raise ValueError(f"{key} must be a boolean")
+                validated[key] = value
+
+        if validated:
+            now = _utc_now_iso()
+            with self._connect() as conn:
+                for key, value in validated.items():
+                    conn.execute(
+                        """
+                        INSERT INTO app_settings (key, value_json, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            value_json = excluded.value_json,
+                            updated_at = excluded.updated_at
+                        """,
+                        (key, json.dumps(value), now),
+                    )
+        return self.get_ui_settings()

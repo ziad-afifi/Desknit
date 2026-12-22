@@ -621,6 +621,17 @@ class ProcessManager:
             if runtime.state.value in _ACTIVE_STATES
         ]
 
+    def get_managed_pids(self) -> set[int]:
+        """Return PIDs of all currently active managed processes.
+
+        Used as a V2 prep hook so future scanners/radars can exclude Desknit-owned processes.
+        """
+        return {
+            runtime.pid
+            for runtime in self._runtimes.values()
+            if runtime.state.value in _ACTIVE_STATES and runtime.pid is not None
+        }
+
     def get_logs(self, action_id: int, tail: int | None = None) -> list[dict[str, Any]]:
         """Return buffered log entries for an action, optionally limited to the last N lines."""
         runtime = self._runtimes.get(action_id)

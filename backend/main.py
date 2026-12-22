@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
+import shutil
+import signal
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -19,10 +24,19 @@ import psutil
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from pydantic import BaseModel
 
 from backend.api import routes_actions, routes_agent, routes_approvals, routes_chat, routes_network
 from backend.api.auth import LANAuthManager, TokenManager
-from backend.config import APP_NAME, FRONTEND_DIR, HOST, PORT, ROOT_HELPER_PATH, get_db_path
+from backend.config import (
+    APP_NAME,
+    FRONTEND_DIR,
+    HOST,
+    PORT,
+    ROOT_HELPER_PATH,
+    VALID_UI_MODES,
+    get_db_path,
+)
 from backend.db import Database
 from backend.lan_manager import LANManager
 from backend.llm_manager import LLMManager
@@ -43,6 +57,23 @@ _WINDOW_WIDTH = 1420
 _WINDOW_HEIGHT = 820
 _WINDOW_MIN_SIZE = (900, 600)
 _WINDOW_BG_COLOR = "#0f1117"
+_FALLBACK_BROWSERS = (
+    "google-chrome",
+    "chromium",
+    "chromium-browser",
+    "microsoft-edge",
+)
+_ENHANCED_THEME_HREF = "/themes/enhanced/theme.css"
+
+logger = logging.getLogger(__name__)
+
+
+class UISettingsUpdate(BaseModel):
+    """Partial update payload for dual UI mode and onboarding flags."""
+
+    ui_mode: str | None = None
+    onboarding_completed: bool | None = None
+    tour_completed: bool | None = None
 
 
 def _serve_static_asset(base_dir: Path, relative_path: str) -> FileResponse:
@@ -186,6 +217,37 @@ def create_app(
     async def serve_js(asset_path: str) -> FileResponse:
         return _serve_static_asset(ui_dir / "js", asset_path)
 
+    @fastapi_app.get("/themes/{asset_path:path}")
+    async def serve_theme(asset_path: str) -> FileResponse:
+        return _serve_static_asset(ui_dir / "themes", asset_path)
+
+    @fastapi_app.get("/api/ui/settings")
+    async def get_ui_settings(request: Request) -> dict[str, Any]:
+        settings = request.app.state.db.get_ui_settings()
+        return {
+            **settings,
+            "available_modes": list(VALID_UI_MODES),
+            "enhanced_theme_href": _ENHANCED_THEME_HREF,
+        }
+
+    @fastapi_app.patch("/api/ui/settings")
+    async def update_ui_settings(
+        request: Request, payload: UISettingsUpdate
+    ) -> dict[str, Any]:
+        updates = payload.model_dump(exclude_none=True)
+        try:
+            settings = request.app.state.db.update_ui_settings(updates)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        return {
+            **settings,
+            "available_modes": list(VALID_UI_MODES),
+            "enhanced_theme_href": _ENHANCED_THEME_HREF,
+        }
+
     return fastapi_app
 
 
@@ -249,6 +311,30 @@ def _configure_linux_webview_env() -> None:
         os.environ.setdefault("GTK_OVERLAY_SCROLLING", "0")
 
 
+def _launch_browser_fallback(url: str) -> bool:
+    """Open the local UI in an app-style Chromium window or default system browser."""
+    for candidate in _FALLBACK_BROWSERS:
+        binary = shutil.which(candidate)
+        if not binary:
+            continue
+        try:
+            # Detach into its own session so Ctrl+C in the server terminal doesn't kill the browser.
+            subprocess.Popen(
+                [binary, f"--app={url}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        except OSError as exc:
+            logger.warning("Failed to launch browser fallback %s: %s", binary, exc)
+    try:
+        return bool(webbrowser.open(url))
+    except Exception as exc:
+        logger.warning("Failed to open default browser for %s: %s", url, exc)
+        return False
+
+
 def run_server_headless(port: int = PORT) -> None:
     """Run the local FastAPI backend bound strictly to 127.0.0.1."""
     uvicorn.run(create_app(), host=HOST, port=port, log_level="info")
@@ -291,24 +377,48 @@ def run_desktop(port: int = PORT, debug: bool = False) -> None:
         server.should_exit = True
         server_thread.join(timeout=_SHUTDOWN_TIMEOUT_SEC)
 
+    url = f"http://{HOST}:{port}"
     try:
         _wait_for_health(HOST, port, server_thread)
         _configure_linux_webview_env()
-        import webview
+        try:
+            import webview
 
-        bridge = PyWebViewBridge()
-        window = webview.create_window(
-            APP_NAME,
-            url=f"http://{HOST}:{port}",
-            width=_WINDOW_WIDTH,
-            height=_WINDOW_HEIGHT,
-            min_size=_WINDOW_MIN_SIZE,
-            js_api=bridge,
-            background_color=_WINDOW_BG_COLOR,
-        )
-        bridge.set_window(window)
-        window.events.closed += _shutdown_backend
-        webview.start(debug=debug)
+            bridge = PyWebViewBridge()
+            window = webview.create_window(
+                APP_NAME,
+                url=url,
+                width=_WINDOW_WIDTH,
+                height=_WINDOW_HEIGHT,
+                min_size=_WINDOW_MIN_SIZE,
+                js_api=bridge,
+                background_color=_WINDOW_BG_COLOR,
+            )
+            bridge.set_window(window)
+            window.events.closed += _shutdown_backend
+            webview.start(debug=debug)
+        except Exception as exc:
+            # WebKitGTK / pywebview can fail on headless or mismatched Linux GTK stacks;
+            # keep the local server alive and open a browser window instead of aborting.
+            logger.warning(
+                "PyWebView unavailable (%s); falling back to browser window at %s",
+                exc,
+                url,
+            )
+            _launch_browser_fallback(url)
+            stop_event = threading.Event()
+            prev_sigterm = None
+            if threading.current_thread() is threading.main_thread():
+                prev_sigterm = signal.getsignal(signal.SIGTERM)
+                signal.signal(signal.SIGTERM, lambda _signum, _frame: stop_event.set())
+            try:
+                while server_thread.is_alive() and not stop_event.is_set():
+                    stop_event.wait(timeout=0.5)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                if prev_sigterm is not None:
+                    signal.signal(signal.SIGTERM, prev_sigterm)
     finally:
         _shutdown_backend()
 

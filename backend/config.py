@@ -62,7 +62,22 @@ LAN_OTP_TTL_SEC = 300.0
 LAN_SESSION_TTL_SEC = 86400.0
 LAN_SESSION_COOKIE_NAME = "desknit_lan_session"
 LAN_PBKDF2_ITERATIONS = 600_000
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+VALID_UI_MODES = ("lite", "enhanced")
+DEFAULT_UI_MODE = "lite"
+
+
+def get_bundle_root() -> Path:
+    """Return the root directory for bundled resources (PyInstaller-aware).
+
+    PyInstaller --onedir/--onefile builds unpack assets into sys._MEIPASS; using this helper
+    keeps frontend/ resolution identical in frozen binaries and source checkouts.
+    """
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent.parent
+
+
+PROJECT_ROOT = get_bundle_root()
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
 
@@ -146,3 +161,20 @@ def get_tldr_cache_dir() -> Path:
     if sys.platform == "win32":
         return get_data_dir() / "tldr"
     return Path.home() / ".local" / "share" / "desknit" / "tldr"
+
+
+def get_bin_dir() -> Path:
+    """Return the writable directory for Desknit helper binaries, creating it if missing."""
+    env_bin = os.environ.get("DESKNIT_BIN_DIR")
+    if env_bin:
+        bin_dir = Path(env_bin)
+    elif sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            bin_dir = Path(local_app_data) / "desknit" / "bin"
+        else:
+            bin_dir = get_data_dir() / "bin"
+    else:
+        bin_dir = Path.home() / ".local" / "share" / "desknit" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    return bin_dir
