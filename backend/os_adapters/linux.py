@@ -66,6 +66,59 @@ class LinuxAdapter(OSAdapter):
                 return
             await proc.wait()
 
+    async def kill_pid_tree(
+        self,
+        pid: int,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Terminate an externally started PID and its recursive descendants only.
+
+        NEVER calls os.killpg() because an external process typically shares the
+        process group of the user's interactive terminal or shell.
+        """
+
+        def _terminate_tree() -> bool:
+            try:
+                target = psutil.Process(pid)
+            except psutil.NoSuchProcess:
+                return True
+            except psutil.AccessDenied:
+                return False
+
+            try:
+                children = target.children(recursive=True)
+            except psutil.NoSuchProcess:
+                return True
+            except psutil.AccessDenied:
+                children = []
+
+            # Terminate descendants before the parent so workers exit cleanly first.
+            targets = [*children, target]
+            for proc in targets:
+                try:
+                    proc.terminate()
+                except psutil.NoSuchProcess:
+                    continue
+                except psutil.AccessDenied:
+                    if proc.pid == pid:
+                        return False
+
+            _gone, alive = psutil.wait_procs(targets, timeout=timeout)
+            if alive:
+                for proc in alive:
+                    try:
+                        proc.kill()
+                    except psutil.NoSuchProcess:
+                        continue
+                    except psutil.AccessDenied:
+                        if proc.pid == pid:
+                            return False
+                psutil.wait_procs(alive, timeout=1.0)
+
+            return not psutil.pid_exists(pid)
+
+        return await asyncio.to_thread(_terminate_tree)
+
     def get_temperatures(self) -> float | None:
         sensors_fn = getattr(psutil, "sensors_temperatures", None)
         if sensors_fn is None:

@@ -16,7 +16,7 @@ const VALID_CATEGORIES = [
   "seeder",
   "custom",
 ];
-const ACTIVE_STATES = new Set(["STARTING", "RUNNING"]);
+const ACTIVE_STATES = new Set(["STARTING", "RUNNING", "EXTERNAL_RUNNING"]);
 const TELEMETRY_INTERVAL_MS = 2000;
 const STATUS_RECONNECT_BASE_MS = 1000;
 const STATUS_RECONNECT_MAX_MS = 8000;
@@ -111,6 +111,7 @@ function cacheElements() {
   el.btnImportConfirm = document.getElementById("btn-import-confirm");
 
   el.confirmModal = document.getElementById("confirm-modal");
+  el.confirmTitle = document.getElementById("confirm-modal-title");
   el.confirmMessage = document.getElementById("confirm-modal-message");
   el.btnConfirmDelete = document.getElementById("btn-confirm-delete");
 
@@ -151,10 +152,19 @@ async function apiRequest(path, options = {}) {
   }
 
   if (!response.ok) {
-    const detail = data?.detail || `${response.status} ${response.statusText}`;
-    const err = new Error(detail);
-    // Attach HTTP status so controllers (e.g. network.js) can detect 403 desktop-only gating.
+    const rawDetail = data?.detail;
+    let detailMessage;
+    if (rawDetail && typeof rawDetail === "object") {
+      detailMessage = rawDetail.message || JSON.stringify(rawDetail);
+    } else {
+      detailMessage = rawDetail || `${response.status} ${response.statusText}`;
+    }
+    const err = new Error(detailMessage);
+    // Attach HTTP status and structured detail so callers can handle 403/409 flows cleanly.
     err.status = response.status;
+    if (rawDetail && typeof rawDetail === "object") {
+      err.detail = rawDetail;
+    }
     throw err;
   }
   return data;
@@ -214,7 +224,9 @@ function closeModal(modalEl) {
   modalEl.classList.add("hidden");
 }
 
-function openConfirmModal(message, onConfirm) {
+function openConfirmModal(message, onConfirm, { title = "Confirm Delete", confirmText = "Delete" } = {}) {
+  if (el.confirmTitle) el.confirmTitle.textContent = title;
+  if (el.btnConfirmDelete) el.btnConfirmDelete.textContent = confirmText;
   el.confirmMessage.textContent = message;
   state.confirmCallback = onConfirm;
   openModal(el.confirmModal);
@@ -352,26 +364,51 @@ async function loadSections({ preserveSelection = true } = {}) {
 }
 
 /* Rendering: Sections & Actions */
-function createStatusPill(statusText) {
+function formatExternalStatusLabel(runtime) {
+  const ext = runtime?.external;
+  if (ext?.port) return `EXTERNAL :${ext.port}`;
+  if (ext?.provider === "docker") return "EXTERNAL (docker)";
+  return "EXTERNAL";
+}
+
+function formatExternalTooltip(runtime) {
+  const ext = runtime?.external;
+  if (!ext) return "Running externally";
+  const parts = [ext.provider_label || "External process"];
+  if (ext.pid) parts.push(`PID ${ext.pid}`);
+  if (ext.port) parts.push(`port ${ext.port}`);
+  if (ext.command) parts.push(ext.command);
+  return parts.join(" · ");
+}
+
+function createStatusPill(statusText, runtime = null) {
+  const isExternal = statusText === "EXTERNAL_RUNNING";
+  const pillClass = isExternal ? "status-pill status-external_running" : `status-pill status-${statusText}`;
+  const dotClass = isExternal ? "status-dot dot-external_running" : `status-dot dot-${statusText}`;
+  const displayLabel = isExternal ? formatExternalStatusLabel(runtime) : statusText;
+
   const pill = document.createElement("span");
-  pill.className = `status-pill status-${statusText}`;
+  pill.className = pillClass;
+  pill.title = isExternal ? formatExternalTooltip(runtime) : "";
 
   const dot = document.createElement("span");
-  dot.className = `status-dot dot-${statusText}`;
+  dot.className = dotClass;
   pill.appendChild(dot);
 
   const label = document.createElement("span");
-  label.textContent = statusText;
+  label.textContent = displayLabel;
   pill.appendChild(label);
   return pill;
 }
 
-function updateStatusPillElement(pillEl, statusText) {
-  pillEl.className = `status-pill status-${statusText}`;
+function updateStatusPillElement(pillEl, statusText, runtime = null) {
+  const isExternal = statusText === "EXTERNAL_RUNNING";
+  pillEl.className = isExternal ? "status-pill status-external_running" : `status-pill status-${statusText}`;
+  pillEl.title = isExternal ? formatExternalTooltip(runtime) : "";
   const dot = pillEl.querySelector(".status-dot");
-  if (dot) dot.className = `status-dot dot-${statusText}`;
+  if (dot) dot.className = isExternal ? "status-dot dot-external_running" : `status-dot dot-${statusText}`;
   const textSpan = pillEl.querySelector("span:last-child");
-  if (textSpan) textSpan.textContent = statusText;
+  if (textSpan) textSpan.textContent = isExternal ? formatExternalStatusLabel(runtime) : statusText;
 }
 
 function renderActionRow(action) {
@@ -429,7 +466,7 @@ function renderActionRow(action) {
   const controls = document.createElement("div");
   controls.className = "action-controls";
 
-  const statusPill = createStatusPill(runtimeState);
+  const statusPill = createStatusPill(runtimeState, state.runtimes.get(action.id) || null);
   statusPill.dataset.role = "status-pill";
   controls.appendChild(statusPill);
 
@@ -663,12 +700,13 @@ function renderSections() {
 function refreshActionRuntimeUI(actionId) {
   const row = el.sectionsContainer.querySelector(`.action-row[data-action-id="${actionId}"]`);
   if (!row) return;
-  const runtimeState = getRuntimeState(actionId);
+  const runtime = state.runtimes.get(actionId) || null;
+  const runtimeState = runtime?.state || "STOPPED";
   const active = ACTIVE_STATES.has(runtimeState);
 
   const pill = row.querySelector('[data-role="status-pill"]');
   if (pill) {
-    updateStatusPillElement(pill, runtimeState);
+    updateStatusPillElement(pill, runtimeState, runtime);
   }
 
   const toggleBtn = row.querySelector('[data-role="toggle-btn"]');
@@ -723,11 +761,16 @@ function refreshLogHeader() {
     return;
   }
 
-  const runtimeState = getRuntimeState(action.id);
+  const runtime = state.runtimes.get(action.id) || null;
+  const runtimeState = runtime?.state || "STOPPED";
+  const isExternal = runtimeState === "EXTERNAL_RUNNING";
   el.logActionName.textContent = action.name;
   el.logActionStatus.classList.remove("hidden");
-  el.logActionStatus.className = `status-pill status-${runtimeState}`;
-  el.logActionStatus.textContent = runtimeState;
+  el.logActionStatus.className = isExternal
+    ? "status-pill status-external_running"
+    : `status-pill status-${runtimeState}`;
+  el.logActionStatus.textContent = isExternal ? formatExternalStatusLabel(runtime) : runtimeState;
+  el.logActionStatus.title = isExternal ? formatExternalTooltip(runtime) : "";
   el.btnClearLogs.disabled = false;
 }
 
@@ -762,7 +805,10 @@ function renderLogTabs() {
     tab.setAttribute("aria-selected", String(actionId === state.selectedActionId));
 
     const dot = document.createElement("span");
-    dot.className = `status-dot dot-${runtimeState}`;
+    dot.className =
+      runtimeState === "EXTERNAL_RUNNING"
+        ? "status-dot dot-external_running"
+        : `status-dot dot-${runtimeState}`;
     tab.appendChild(dot);
 
     const label = document.createElement("span");
@@ -829,23 +875,61 @@ async function runAllInSection(sectionId) {
 
 async function stopAllInSection(sectionId) {
   try {
-    await apiRequest(`/api/sections/${sectionId}/stop-all`, { method: "POST" });
-    showToast("Stopped all actions in section", "success");
+    const res = await apiRequest(`/api/sections/${sectionId}/stop-all`, { method: "POST" });
+    const skippedCount = Array.isArray(res?.skipped_external) ? res.skipped_external.length : 0;
+    if (skippedCount > 0) {
+      showToast(
+        `Stopped managed actions. ${skippedCount} external service(s) were skipped — click Off individually to confirm stopping them.`,
+        "info"
+      );
+    } else {
+      showToast("Stopped all actions in section", "success");
+    }
   } catch (err) {
     showToast(`Stop All failed: ${err.message}`, "error");
   }
 }
 
 async function toggleActionRunState(actionId) {
+  const runtime = state.runtimes.get(actionId) || null;
+  const runtimeState = runtime?.state || "STOPPED";
+  if (runtimeState === "EXTERNAL_RUNNING") {
+    const action = getActionById(actionId);
+    const ext = runtime?.external || {};
+    const actionName = action?.name || `Action #${actionId}`;
+    const providerLabel = ext.provider_label || "External process";
+    const metaParts = [];
+    if (ext.pid) metaParts.push(`PID ${ext.pid}`);
+    if (ext.port) metaParts.push(`port ${ext.port}`);
+    const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(", ")})` : "";
+    openConfirmModal(
+      `"${actionName}" is running in ${providerLabel}${metaSuffix}. This service was started in another terminal or provider. Stopping it here will terminate it there as well.`,
+      async () => {
+        const updated = await apiRequest(`/api/actions/${actionId}/stop`, {
+          method: "POST",
+          body: { confirm_external: true },
+        });
+        setRuntime(actionId, updated);
+        refreshActionRuntimeUI(actionId);
+        refreshSectionCounts();
+        renderLogTabs();
+        refreshLogHeader();
+        showToast(`Stopped external service "${actionName}"`, "success");
+      },
+      { title: "Stop External Service?", confirmText: "Stop External Process" }
+    );
+    return;
+  }
+
   const active = isActionActive(actionId);
   try {
     if (active) {
-      const runtime = await apiRequest(`/api/actions/${actionId}/stop`, { method: "POST" });
-      setRuntime(actionId, runtime);
+      const updated = await apiRequest(`/api/actions/${actionId}/stop`, { method: "POST" });
+      setRuntime(actionId, updated);
     } else {
       selectAction(actionId);
-      const runtime = await apiRequest(`/api/actions/${actionId}/start`, { method: "POST" });
-      setRuntime(actionId, runtime);
+      const updated = await apiRequest(`/api/actions/${actionId}/start`, { method: "POST" });
+      setRuntime(actionId, updated);
     }
     refreshActionRuntimeUI(actionId);
     refreshSectionCounts();
@@ -2006,6 +2090,8 @@ async function init() {
 
   try {
     await loadSections({ preserveSelection: false });
+    // Non-blocking initial reconciliation so already-running external services appear immediately.
+    apiRequest("/api/actions/reconcile", { method: "POST" }).catch(() => {});
   } catch (err) {
     el.sectionsContainer.innerHTML = "";
     const emptyErr = document.createElement("div");

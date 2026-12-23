@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from backend.config import APP_NAME
 from backend.db import Database
+from backend.external_probe import detect_external_actions
 from backend.os_adapters import OSAdapter
 from backend.process_manager import ActionAlreadyRunningError, ProcessManager
 from backend.repo_scanner import (
@@ -75,6 +76,10 @@ class ActionUpdate(BaseModel):
     is_one_shot: bool | None = None
     sort_order: int | None = None
     steps: list[dict[str, Any]] | None = None
+
+
+class ActionStopRequest(BaseModel):
+    confirm_external: bool = False
 
 
 class RepoScanRequest(BaseModel):
@@ -229,9 +234,45 @@ async def stop_all_in_section(section_id: int, request: Request) -> dict[str, An
     db = _get_db(request)
     pm = _get_pm(request)
     _require_section(db, section_id)
-    action_ids = [action["id"] for action in db.list_actions(section_id)]
-    results = await pm.stop_many(action_ids)
-    return {"section_id": section_id, "results": results}
+    actions = db.list_actions(section_id)
+    managed_ids: list[int] = []
+    skipped_external: list[dict[str, Any]] = []
+    for action in actions:
+        aid = int(action["id"])
+        status_info = pm.get_status(aid)
+        if status_info["state"] == "EXTERNAL_RUNNING":
+            skipped_external.append(
+                {
+                    "action_id": aid,
+                    "name": action["name"],
+                    "external": status_info.get("external"),
+                }
+            )
+        else:
+            managed_ids.append(aid)
+    results = await pm.stop_many(managed_ids)
+    return {
+        "section_id": section_id,
+        "results": results,
+        "skipped_external": skipped_external,
+    }
+
+
+@router.post("/api/actions/reconcile")
+async def reconcile_external_actions(request: Request) -> dict[str, Any]:
+    db = _get_db(request)
+    pm = _get_pm(request)
+    all_actions = db.list_actions()
+    managed_pids = pm.get_managed_pids()
+    active_ids = set(pm.get_active_action_ids())
+    detected = await asyncio.to_thread(
+        detect_external_actions,
+        all_actions,
+        managed_pids,
+        active_ids,
+    )
+    pm.update_external_states(detected)
+    return {"external_count": len(detected), "external": detected}
 
 
 @router.get("/api/actions/active")
@@ -362,6 +403,16 @@ async def start_action(action_id: int, request: Request) -> dict[str, Any]:
     db = _get_db(request)
     pm = _get_pm(request)
     action = _require_action(db, action_id)
+    ext = pm.get_external_info(action_id)
+    if ext is not None:
+        port_suffix = f" on port {ext['port']}" if ext.get("port") else ""
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Already running externally ({ext['provider_label']}{port_suffix}). "
+                "Click Off to stop it first."
+            ),
+        )
     try:
         return await pm.start_action(action)
     except ActionAlreadyRunningError as exc:
@@ -371,10 +422,54 @@ async def start_action(action_id: int, request: Request) -> dict[str, Any]:
 
 
 @router.post("/api/actions/{action_id}/stop")
-async def stop_action(action_id: int, request: Request) -> dict[str, Any]:
+async def stop_action(
+    action_id: int,
+    request: Request,
+    payload: ActionStopRequest | None = None,
+) -> dict[str, Any]:
     db = _get_db(request)
     pm = _get_pm(request)
-    _require_action(db, action_id)
+    action = _require_action(db, action_id)
+    current_status = pm.get_status(action_id)
+    if current_status["state"] == "EXTERNAL_RUNNING":
+        ext = current_status.get("external") or pm.get_external_info(action_id) or {}
+        if not (payload and payload.confirm_external):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "external_confirmation_required",
+                    "message": (
+                        f"'{action['name']}' is running externally "
+                        f"({ext.get('provider_label', 'External process')}). "
+                        "Confirm to stop it."
+                    ),
+                    "external": ext,
+                },
+            )
+        try:
+            result = await pm.stop_external_action(action, ext)
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=str(exc),
+            ) from exc
+        db.add_audit_log(
+            caller_identity="User",
+            endpoint_or_tool="stop_external_action",
+            token_scope="local",
+            arguments={
+                "action_id": action_id,
+                "provider": ext.get("provider"),
+                "pid": ext.get("pid"),
+                "port": ext.get("port"),
+                "container_names": ext.get("container_names", []),
+            },
+            status="ok",
+            detail=f"Stopped external service for {action['name']}",
+        )
+        return result
     return await pm.stop_action(action_id)
 
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.config import PROCESS_STOP_TIMEOUT_SEC, RING_BUFFER_MAX_LINES
+from backend.external_probe import is_pid_safe_to_stop
 from backend.os_adapters import OSAdapter, get_os_adapter
 
 _SUBSCRIBER_QUEUE_MAXSIZE = 256
@@ -30,6 +31,7 @@ class ActionState(StrEnum):
     STOPPED = "STOPPED"
     STARTING = "STARTING"
     RUNNING = "RUNNING"
+    EXTERNAL_RUNNING = "EXTERNAL_RUNNING"
     SUCCESS = "SUCCESS"
     ERROR = "ERROR"
 
@@ -142,6 +144,7 @@ class ProcessManager:
         self.stop_timeout = stop_timeout
         self._action_resolver = action_resolver
         self._runtimes: dict[int, _ActionRuntime] = {}
+        self._external_states: dict[int, dict[str, Any]] = {}
         self._log_subscribers: dict[int, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._status_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
@@ -153,6 +156,30 @@ class ProcessManager:
         return runtime
 
     def _status_payload(self, action_id: int, runtime: _ActionRuntime | None) -> dict[str, Any]:
+        # Active Desknit-managed state always takes precedence over external detection.
+        if runtime is not None and runtime.state.value in _ACTIVE_STATES:
+            return {
+                "type": "status",
+                "action_id": action_id,
+                "state": runtime.state.value,
+                "pid": runtime.pid,
+                "returncode": runtime.returncode,
+                "started_at": runtime.started_at,
+                "ended_at": runtime.ended_at,
+                "external": None,
+            }
+        ext = self._external_states.get(action_id)
+        if ext is not None:
+            return {
+                "type": "status",
+                "action_id": action_id,
+                "state": ActionState.EXTERNAL_RUNNING.value,
+                "pid": ext.get("pid"),
+                "returncode": None,
+                "started_at": None,
+                "ended_at": None,
+                "external": ext,
+            }
         if runtime is None:
             return {
                 "type": "status",
@@ -162,6 +189,7 @@ class ProcessManager:
                 "returncode": None,
                 "started_at": None,
                 "ended_at": None,
+                "external": None,
             }
         return {
             "type": "status",
@@ -171,6 +199,7 @@ class ProcessManager:
             "returncode": runtime.returncode,
             "started_at": runtime.started_at,
             "ended_at": runtime.ended_at,
+            "external": None,
         }
 
     def _publish(
@@ -237,6 +266,107 @@ class ProcessManager:
     def unsubscribe_status(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         """Remove a status subscriber queue."""
         self._status_subscribers.discard(queue)
+
+    def has_status_subscribers(self) -> bool:
+        """Return True when at least one /ws/status client is connected."""
+        return bool(self._status_subscribers)
+
+    def get_external_info(self, action_id: int) -> dict[str, Any] | None:
+        """Return external runtime metadata for an action if detected."""
+        return self._external_states.get(action_id)
+
+    def update_external_states(self, detected: dict[int, dict[str, Any]]) -> list[int]:
+        """Reconcile detected external states, broadcasting only changed actions."""
+        active_ids = set(self.get_active_action_ids())
+        filtered = {
+            int(aid): info
+            for aid, info in detected.items()
+            if int(aid) not in active_ids
+        }
+        changed: list[int] = []
+        all_ids = set(self._external_states.keys()) | set(filtered.keys())
+        for aid in sorted(all_ids):
+            if self._external_states.get(aid) != filtered.get(aid):
+                changed.append(aid)
+
+        self._external_states = filtered
+        for aid in changed:
+            self._broadcast_status(aid)
+        return changed
+
+    async def stop_external_action(
+        self,
+        action: dict[str, Any],
+        external_info: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Safely terminate an externally running service after explicit user confirmation."""
+        action_id = int(action["id"])
+        provider = external_info.get("provider")
+        provider_label = external_info.get("provider_label") or "External process"
+
+        if provider == "docker":
+            stop_cmd = action.get("stop_cmd")
+            cwd_str = action.get("cwd")
+            container_names = list(external_info.get("container_names") or [])
+            has_stop_cmd = (
+                isinstance(stop_cmd, str)
+                and bool(stop_cmd.strip())
+                and bool(cwd_str)
+                and Path(cwd_str).is_dir()
+            )
+            if has_stop_cmd:
+                stop_proc = await self.os_adapter.spawn_process(
+                    stop_cmd.strip(),
+                    Path(cwd_str),
+                    action.get("env_vars"),
+                )
+                try:
+                    await asyncio.wait_for(stop_proc.wait(), timeout=self.stop_timeout)
+                except TimeoutError:
+                    await self.os_adapter.kill_process_tree(stop_proc, timeout=self.stop_timeout)
+                    raise TimeoutError(
+                        f"Timed out stopping external Docker service for {action['name']}"
+                    ) from None
+            elif container_names:
+                proc = await asyncio.create_subprocess_exec(
+                    "docker",
+                    "stop",
+                    *container_names,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=max(self.stop_timeout, 10.0))
+                except TimeoutError:
+                    await self.os_adapter.kill_process_tree(proc, timeout=self.stop_timeout)
+                    raise TimeoutError(
+                        f"Timed out stopping Docker containers: {', '.join(container_names)}"
+                    ) from None
+        else:
+            pid = external_info.get("pid")
+            if isinstance(pid, int):
+                if not is_pid_safe_to_stop(pid, self.get_managed_pids()):
+                    raise PermissionError(
+                        f"Refusing to stop protected or disallowed PID {pid}"
+                    )
+                killed = await self.os_adapter.kill_pid_tree(pid, timeout=self.stop_timeout)
+                if not killed:
+                    raise PermissionError(
+                        f"Unable to stop external PID {pid} (permission denied)"
+                    )
+
+        self._external_states.pop(action_id, None)
+        runtime = self._get_or_create_runtime(action_id)
+        runtime.state = ActionState.STOPPED
+        runtime.pid = None
+        runtime.ended_at = _utc_now_iso()
+        self._append_log(
+            action_id,
+            "system",
+            f"--- Stopped external service ({provider_label}) ---",
+        )
+        self._broadcast_status(action_id)
+        return self.get_status(action_id)
 
     async def _read_stream(
         self,
@@ -607,10 +737,11 @@ class ProcessManager:
         return self._status_payload(action_id, self._runtimes.get(action_id))
 
     def get_all_statuses(self) -> dict[int, dict[str, Any]]:
-        """Return status snapshots for all known actions."""
+        """Return status snapshots for all known actions (managed or externally detected)."""
+        all_ids = set(self._runtimes.keys()) | set(self._external_states.keys())
         return {
-            action_id: self._status_payload(action_id, runtime)
-            for action_id, runtime in self._runtimes.items()
+            action_id: self._status_payload(action_id, self._runtimes.get(action_id))
+            for action_id in sorted(all_ids)
         }
 
     def get_active_action_ids(self) -> list[int]:

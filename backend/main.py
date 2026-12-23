@@ -15,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from backend.config import (
     get_db_path,
 )
 from backend.db import Database
+from backend.external_probe import detect_external_actions
 from backend.lan_manager import LANManager
 from backend.llm_manager import LLMManager
 from backend.mcp_server import MCPHttpAuthMiddleware, build_embedded_mcp_server
@@ -52,6 +53,7 @@ from backend.tunnel_manager import TunnelManager
 _SERVER_READY_TIMEOUT_SEC = 10.0
 _SERVER_POLL_INTERVAL_SEC = 0.05
 _SHUTDOWN_TIMEOUT_SEC = 10.0
+_EXTERNAL_PROBE_INTERVAL_SEC = 5.0
 # 1420px fits the full Phase 5 topbar in a single row on launch while staying inside 1080p screens.
 _WINDOW_WIDTH = 1420
 _WINDOW_HEIGHT = 820
@@ -167,12 +169,36 @@ def create_app(
         fastapi_app.state.approval_queue = approval_queue
         fastapi_app.state.tool_registry = tool_registry
         fastapi_app.state.llm_manager = llm_manager
+        async def _external_probe_loop() -> None:
+            # Lazy polling: 0% CPU when no /ws/status UI client is connected.
+            while True:
+                await asyncio.sleep(_EXTERNAL_PROBE_INTERVAL_SEC)
+                if not pm.has_status_subscribers():
+                    continue
+                try:
+                    all_actions = db.list_actions()
+                    detected = await asyncio.to_thread(
+                        detect_external_actions,
+                        all_actions,
+                        pm.get_managed_pids(),
+                        set(pm.get_active_action_ids()),
+                    )
+                    pm.update_external_states(detected)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("External probe loop error: %s", exc)
+
+        probe_task = asyncio.create_task(_external_probe_loop())
         mcp_server = mcp_server_holder["server"]
         try:
             # Start mcp 2.x StreamableHTTPSessionManager alongside the FastAPI lifespan.
             async with mcp_server.session_manager.run():
                 yield
         finally:
+            probe_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await probe_task
             await tunnel_manager.stop()
             await lan_manager.stop()
             await pm.shutdown_all()

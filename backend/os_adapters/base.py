@@ -67,6 +67,14 @@ class OSAdapter(ABC):
         """Terminate a spawned process and any child processes it created."""
 
     @abstractmethod
+    async def kill_pid_tree(
+        self,
+        pid: int,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Terminate an external process tree without killing unrelated parent terminals."""
+
+    @abstractmethod
     def get_temperatures(self) -> float | None:
         """Return a representative CPU/system temperature in °C, or None."""
 

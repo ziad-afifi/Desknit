@@ -68,6 +68,47 @@ class WindowsAdapter(OSAdapter):
                 return
             await proc.wait()
 
+    async def kill_pid_tree(
+        self,
+        pid: int,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Terminate an externally started PID tree via taskkill (graceful then forced)."""
+        if not psutil.pid_exists(pid):
+            return True
+
+        try:
+            graceful = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/T",
+                "/PID",
+                str(pid),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(graceful.wait(), timeout=timeout)
+        except Exception:
+            pass
+
+        if not psutil.pid_exists(pid):
+            return True
+
+        try:
+            forced = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/F",
+                "/T",
+                "/PID",
+                str(pid),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(forced.wait(), timeout=max(1.0, timeout))
+        except Exception:
+            return False
+
+        return not psutil.pid_exists(pid)
+
     def get_temperatures(self) -> float | None:
         sensors_fn = getattr(psutil, "sensors_temperatures", None)
         if sensors_fn is None:
