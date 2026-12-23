@@ -503,6 +503,9 @@ pre {
 }
 
 .segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   height: 32px;
   padding: 0 14px;
   border: 1px solid transparent;
@@ -512,6 +515,22 @@ pre {
   font-size: 13px;
   font-weight: 500;
   transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.badge-soon {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-subtle);
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
 }
 
 .segmented-btn:hover {
@@ -543,6 +562,9 @@ pre {
 .preview-img {
   width: 100%;
   height: auto;
+  display: block;
+  object-fit: contain;
+  background: #0F1115;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
 }

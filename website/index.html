@@ -6,12 +6,12 @@
   <title>Desknit — Lightweight Local Control Center &amp; Micro-LLM Ops Worker</title>
   <meta
     name="description"
-    content="Lightweight native desktop control center for Ubuntu and Windows (<120 MB RAM, no Electron). Manage quick actions, live logs, safe sudo workflows, optional local 3B micro-LLM, MCP, and zero-login Cloudflare Quick Tunnels."
+    content="Lightweight native desktop control center for Ubuntu and Windows (~70 MB backend, ~150 MB total RAM, no Electron). Manage quick actions, live logs, safe sudo workflows, any local LLM or OpenAI-compatible API, MCP, and zero-login Cloudflare Quick Tunnels."
   />
   <meta property="og:title" content="Desknit — Lightweight Local Control Center &amp; Micro-LLM Ops Worker" />
   <meta
     property="og:description"
-    content="Native Ubuntu &amp; Windows developer control center under 120 MB RAM. Zero Electron, zero boot autostart, mandatory approval gate, and built-in MCP agent channel."
+    content="Native Ubuntu &amp; Windows developer control center (~70 MB backend, ~150 MB total RAM). Zero Electron, zero boot autostart, mandatory approval gate, and built-in MCP agent channel."
   />
   <meta property="og:type" content="website" />
   <meta property="og:image" content="./assets/og-card.png" />
@@ -19,7 +19,7 @@
   <meta name="twitter:title" content="Desknit — Lightweight Local Control Center &amp; Micro-LLM Ops Worker" />
   <meta
     name="twitter:description"
-    content="Native desktop control center (<120 MB RAM, no Electron) with live ANSI logs, 3-tier safe sudo, optional auto-idle 3B micro-LLM, and MCP agent channel."
+    content="Native desktop control center (~70 MB backend, ~150 MB total RAM, no Electron) with live ANSI logs, 3-tier safe sudo, any local LLM (auto-idle) or OpenAI-compatible API, and MCP agent channel."
   />
   <meta name="twitter:image" content="./assets/og-card.png" />
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
@@ -79,7 +79,8 @@
 
         <h1 class="hero-title">Your local developer control center, minus the Electron bloat.</h1>
         <p class="hero-subtitle">
-          A calm, native desktop cockpit for Ubuntu and Windows running in <strong>&lt;120 MB RAM</strong>.
+          A calm, native desktop cockpit for Ubuntu and Windows running in <strong>~150 MB total RAM</strong>
+          (~70 MB backend · no Electron).
           Organize actions, stream live logs, gate risky commands, and connect AI agents — with zero boot autostart.
         </p>
 
@@ -139,8 +140,8 @@
 
         <div class="hero-metrics" aria-label="Key technical characteristics">
           <div class="metric-item">
-            <span class="metric-value tabular">&lt;120 MB</span>
-            <span class="metric-label">Native WebKitGTK / WebView2</span>
+            <span class="metric-value tabular">~150 MB</span>
+            <span class="metric-label">~70 MB backend · native window (no Electron)</span>
           </div>
           <div class="metric-item">
             <span class="metric-value tabular">0 MB</span>
@@ -181,10 +182,10 @@
               aria-selected="false"
               aria-pressed="false"
               data-preview-mode="enhanced"
-            >Enhanced UI</button>
+            >Enhanced UI <span class="badge-soon">Coming Soon</span></button>
           </div>
           <p id="preview-caption" class="preview-caption">
-            Lite UI (Default): ~60–90 MB RAM native cockpit with zero extra theme assets.
+            Lite UI (Default): ~70 MB backend (~150 MB total native window, no Electron) with zero extra theme assets.
           </p>
         </div>
 
@@ -195,8 +196,8 @@
             src="./assets/preview-lite.png"
             data-fallback-src="./assets/preview-lite.svg"
             alt="Desknit Lite UI showing grouped action sections, live logs, and approval gate"
-            width="1120"
-            height="680"
+            width="1024"
+            height="526"
           />
         </div>
       </div>
@@ -238,10 +239,14 @@
               </span>
               <span class="feature-tag feature-tag--running">OFF / IDLE / ACTIVE</span>
             </div>
-            <h3>Local 3B Micro-LLM (Auto-Idle) or Bring-Your-Own API Key</h3>
+            <h3>Any Local LLM (Auto-Idle) or OpenAI-Compatible API</h3>
             <p>
-              Ollama worker automatically sleeps to <strong>0 MB VRAM</strong> when idle, or switch to OpenAI-compatible
-              API keys stored with <code class="inline-code">0o600</code> permissions and 5-pin memory.
+              <strong>No model-size limit:</strong> run 2B–4B models on 8 GB laptops up to any flagship model your hardware supports.
+              Native <strong>Ollama</strong> auto-sleeps to <strong>0 MB VRAM</strong> with Auto-Wake and a direct model picker
+              (plus optional <code class="inline-code">Modelfile.desknit-worker</code>), or connect local OpenAI-compatible servers
+              with no API key (<strong>LM Studio</strong>, <strong>llama.cpp</strong>, <strong>Jan</strong>, <strong>LocalAI</strong>, <strong>vLLM</strong>)
+              and cloud providers (<strong>OpenRouter</strong>, <strong>OpenAI</strong>, <strong>Groq</strong>, <strong>NVIDIA Build</strong>)
+              stored with <code class="inline-code">0o600</code> permissions and 5-pin memory.
             </p>
           </article>
 
@@ -463,10 +468,13 @@ sudo apt install ./desknit-ubuntu-amd64.deb</code></pre>
           >
             <div class="optional-grid">
               <div class="optional-card">
-                <h4>First-Run LLM Choice</h4>
+                <h4>First-Run LLM Choice (Any Size)</h4>
                 <p>
-                  Pick <strong>Local Ollama</strong> (auto-sleeps to 0 MB VRAM), <strong>External OpenAI-compatible API Key</strong>
-                  (stored <code class="inline-code">0o600</code>), or <strong>Cockpit-Only</strong> mode with zero LLM overhead.
+                  Pick <strong>Ollama Native</strong> (any installed model size, auto-sleeps to <strong>0 MB VRAM</strong>, Auto-Wake, optional
+                  <code class="inline-code">Modelfile.desknit-worker</code>), a local OpenAI-compatible server with no API key
+                  (<strong>LM Studio</strong>, <strong>llama.cpp</strong>, <strong>Jan</strong>, <strong>LocalAI</strong>, <strong>vLLM</strong>),
+                  a cloud provider (<strong>OpenRouter</strong>, <strong>OpenAI</strong>, <strong>Groq</strong>, <strong>NVIDIA Build</strong>, stored
+                  <code class="inline-code">0o600</code>), or <strong>Cockpit-Only</strong> mode.
                 </p>
               </div>
               <div class="optional-card">

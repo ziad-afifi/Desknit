@@ -1,6 +1,6 @@
 # Desknit
 
-**Desknit** is a lightweight local control center, resource-safe micro-LLM ops worker, and dual-protocol agent channel for **Ubuntu** and **Windows** — engineered for 8 GB RAM laptops with zero Electron bloat and zero boot autostart.
+**Desknit** is a lightweight local control center, resource-safe micro-LLM ops worker, and dual-protocol agent channel for **Ubuntu** and **Windows** — measured at **~70 MB backend · ~150 MB total native window** (3–5× lighter than Electron) with zero boot autostart.
 
 ---
 
@@ -22,7 +22,7 @@ Download the latest stable release directly from GitHub:
 ## What Desknit Gives You
 
 - **Cockpit & Quick Actions** — Jira-style grouped sections, **Hybrid Sequential Chains**, live ANSI log tabs, **Repo Auto-Detector** (scans a project folder and proposes ready-to-run actions), and portable **`actions.yaml`** import/export.
-- **Provider-Agnostic Micro-LLM Ops Worker** — **Mode A** local Ollama (`desknit-worker`) with explicit `OFF` / `IDLE` / `ACTIVE` lifecycle and `Auto-Wake` so idle RAM stays free, plus **Mode B** external OpenAI-compatible API support and **5-pin persistent memory**.
+- **Any Local LLM (Auto-Idle) or OpenAI-Compatible API** — **No model-size limit:** run lightweight 2B–4B models on 8 GB laptops up to any flagship model your hardware supports. Native **Ollama** integration offers explicit `OFF` / `IDLE` / `ACTIVE` lifecycle (`0 MB VRAM` when sleeping), `Auto-Wake` for agents, and a direct picker for any installed Ollama model (plus optional `Modelfile.desknit-worker`). Works over plain local HTTP with **no API key required** for **LM Studio**, **llama.cpp**, **Jan**, **LocalAI**, and **vLLM** — or connect cloud providers (**OpenRouter**, **OpenAI**, **Groq**, **NVIDIA Build**) with owner-only `0o600` key storage and **5-pin persistent memory**.
 - **2-Layer Tool Safety & 3-Tier Safe `sudo`** — Layer-1 safe read/control tools run directly; Layer-2 `delete_path` and `propose_shell_command` wait in the **Approval Queue** (atomic `PENDING -> APPROVED -> EXECUTED|FAILED`). Tier-1 runs Docker without `sudo`, Tier-2 uses the 4-action allowlisted `desknit-root-helper` (`shell=False`), and Tier-3 invokes `pkexec` / Windows UAC only after explicit UI approval.
 - **Dual-Protocol Agent Channel** — Embedded **MCP** (`stdio` via `python -m backend.mcp_server` & Streamable HTTP `/mcp`), REST API (`/api/v1/*` + `/api/v1/llm/complete`), **LAN access with offline QR pairing**, and opt-in **zero-setup Cloudflare Quick Tunnel** or **Tailscale Funnel** on isolated port `7741`.
 

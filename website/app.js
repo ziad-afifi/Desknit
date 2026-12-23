@@ -6,16 +6,16 @@
 
   var PREVIEW_MODES = {
     lite: {
-      png: "./assets/preview-lite.png",
-      svg: "./assets/preview-lite.svg",
+      src: "./assets/preview-lite.png",
+      fallback: "./assets/preview-lite.svg",
       alt: "Desknit Lite UI showing grouped action sections, live logs, and approval gate",
-      caption: "Lite UI (Default): ~60–90 MB RAM native cockpit with zero extra theme assets."
+      caption: "Lite UI (Default): ~70 MB backend (~150 MB total native window, no Electron) with zero extra theme assets."
     },
     enhanced: {
-      png: "./assets/preview-enhanced.png",
-      svg: "./assets/preview-enhanced.svg",
-      alt: "Desknit Enhanced UI with refined hairline layout, telemetry strip, and MCP config card",
-      caption: "Enhanced UI (Opt-in): Refined high-precision instrument styling loaded on demand."
+      src: "./assets/preview-enhanced.svg",
+      fallback: null,
+      alt: "Desknit Enhanced UI (Coming Soon) preview with refined hairline layout and coming-soon overlay",
+      caption: "Enhanced UI (Coming Soon): Optional high-craft visual theme currently in design — Lite UI delivers the complete Cockpit today."
     }
   };
 
@@ -161,9 +161,13 @@
       var spec = PREVIEW_MODES[mode] || PREVIEW_MODES.lite;
       activeMode = mode in PREVIEW_MODES ? mode : "lite";
 
-      img.setAttribute("data-fallback-src", spec.svg);
+      if (spec.fallback) {
+        img.setAttribute("data-fallback-src", spec.fallback);
+      } else {
+        img.removeAttribute("data-fallback-src");
+      }
       img.setAttribute("alt", spec.alt);
-      img.setAttribute("src", spec.png);
+      img.setAttribute("src", spec.src);
 
       if (caption) {
         caption.textContent = spec.caption;
@@ -190,8 +194,8 @@
     });
 
     // If the default PNG failed before JS attached the error listener, swap immediately.
-    if (img.complete && img.naturalWidth === 0) {
-      img.setAttribute("src", PREVIEW_MODES.lite.svg);
+    if (img.complete && img.naturalWidth === 0 && PREVIEW_MODES.lite.fallback) {
+      img.setAttribute("src", PREVIEW_MODES.lite.fallback);
     } else {
       loadPreview("lite");
     }

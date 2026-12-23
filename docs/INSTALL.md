@@ -27,6 +27,7 @@ Because Desknit is an open-source community project without a paid commercial co
 
 ### 4. Runtime Notes
 - Desknit uses **Edge WebView2**, which is pre-installed on Windows 10/11 — zero Electron bundle is downloaded.
+- Measured native Ubuntu footprint: **~70 MB backend** + **~80 MB WebKitGTK renderer** = **~150 MB total RAM** (3–5× lighter than Electron).
 - Desknit never adds itself to the Windows Startup folder or registry `Run` keys. Launch it manually from the Start menu or Desktop shortcut whenever you need it.
 
 ---
@@ -102,6 +103,16 @@ WEBKIT_DISABLE_COMPOSITING_MODE=1 desknit
 ```
 
 If native WebKitGTK cannot initialize on a system, Desknit also supports an automatic `--app` Chromium/Chrome/Edge browser window fallback so you can keep working without blocking on desktop driver bugs.
+
+---
+
+## Optional: LLM Setup (Any Local Model or API)
+
+Desknit has **no model-size limit** — run lightweight 2B–4B models on 8 GB laptops up to any flagship model your hardware supports, or stay in **Cockpit-Only** mode with zero LLM overhead.
+
+- **Ollama Native API (Auto-Idle):** Automatic idle unload (`0 MB VRAM` when sleeping) + Auto-Wake for agents, with a direct picker for any installed Ollama model (plus optional `Modelfile.desknit-worker`).
+- **Local OpenAI-Compatible Servers (No API Key Required):** Connects directly over plain local HTTP to **LM Studio**, **llama.cpp**, **Jan**, **LocalAI**, and **vLLM**.
+- **Cloud OpenAI-Compatible APIs:** Supports **OpenRouter**, **OpenAI**, **Groq**, and **NVIDIA Build** with owner-only `0o600` key storage in `~/.config/desknit/secrets.json` and 5-pin persistent memory.
 
 ---
 
