@@ -222,6 +222,39 @@
         </div>
 
         <div id="import-preview" class="import-preview hidden">
+          <div id="import-conflict-banner" class="import-conflict-banner hidden" role="status" aria-live="polite">
+            <div class="import-conflict-head">
+              <div id="import-conflict-message" class="import-conflict-message"></div>
+              <div id="import-conflict-target-wrap" class="import-conflict-target-wrap hidden">
+                <label for="import-conflict-target" class="meta-label">Target section</label>
+                <select id="import-conflict-target" class="input input-compact"></select>
+              </div>
+            </div>
+            <div class="import-conflict-modes" role="radiogroup" aria-label="Import resolution mode">
+              <label class="import-mode-option" data-mode="add_diff">
+                <input type="radio" name="import-mode" value="add_diff">
+                <span class="import-mode-copy">
+                  <strong class="import-mode-title">Add differences only</strong>
+                  <span class="import-mode-desc" id="import-mode-diff-desc"></span>
+                </span>
+              </label>
+              <label class="import-mode-option" data-mode="override">
+                <input type="radio" name="import-mode" value="override">
+                <span class="import-mode-copy">
+                  <strong class="import-mode-title">Override existing section</strong>
+                  <span class="import-mode-desc" id="import-mode-override-desc">Replaces existing actions in the target section.</span>
+                </span>
+              </label>
+              <label class="import-mode-option" data-mode="create_new">
+                <input type="radio" name="import-mode" value="create_new">
+                <span class="import-mode-copy">
+                  <strong class="import-mode-title">Create new unrelated section</strong>
+                  <span class="import-mode-desc">Keeps existing sections untouched.</span>
+                </span>
+              </label>
+            </div>
+          </div>
+
           <div class="import-meta">
             <div class="field import-section-name-field">
               <label for="import-section-name">Section Name <span class="req">*</span></label>

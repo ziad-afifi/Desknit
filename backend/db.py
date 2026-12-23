@@ -88,11 +88,22 @@ def _deserialize_env_vars(raw: str | None) -> dict[str, str]:
     return {str(k): str(v) for k, v in parsed.items()}
 
 
+def _normalize_source_path(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("source_path must be a string or None")
+    cleaned = value.strip()
+    return cleaned or None
+
+
 def _row_to_section(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": int(row["id"]),
         "name": row["name"],
         "description": row["description"],
+        "source_path": row["source_path"] if "source_path" in keys else None,
         "sort_order": int(row["sort_order"]),
         "is_collapsed": bool(row["is_collapsed"]),
         "created_at": row["created_at"],
@@ -628,6 +639,34 @@ class Database:
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (6, _utc_now_iso()),
                 )
+            if 7 not in applied:
+                section_columns = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(sections)").fetchall()
+                }
+                if "source_path" not in section_columns:
+                    conn.execute("ALTER TABLE sections ADD COLUMN source_path TEXT;")
+                # Backfill legacy imported sections so Rescan & conflict detection work.
+                legacy_rows = conn.execute(
+                    """
+                    SELECT id, description FROM sections
+                    WHERE source_path IS NULL AND description LIKE 'Imported from %'
+                    """
+                ).fetchall()
+                prefix = "Imported from "
+                for row in legacy_rows:
+                    desc = str(row["description"] or "")
+                    if desc.startswith(prefix):
+                        parsed_path = desc[len(prefix) :].strip()
+                        if parsed_path:
+                            conn.execute(
+                                "UPDATE sections SET source_path = ? WHERE id = ?",
+                                (parsed_path, int(row["id"])),
+                            )
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (7, _utc_now_iso()),
+                )
 
             self._seed_demo_if_needed(conn)
 
@@ -742,8 +781,10 @@ class Database:
         description: str = "",
         sort_order: int | None = None,
         is_collapsed: bool = False,
+        source_path: str | None = None,
     ) -> dict[str, Any]:
         clean_name = _require_non_empty(name, "name")
+        clean_source_path = _normalize_source_path(source_path)
         now = _utc_now_iso()
         with self._connect() as conn:
             if sort_order is None:
@@ -754,11 +795,20 @@ class Database:
             cursor = conn.execute(
                 """
                 INSERT INTO sections (
-                    name, description, sort_order, is_collapsed, created_at, updated_at
+                    name, description, source_path, sort_order, is_collapsed,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (clean_name, description, int(sort_order), int(bool(is_collapsed)), now, now),
+                (
+                    clean_name,
+                    description,
+                    clean_source_path,
+                    int(sort_order),
+                    int(bool(is_collapsed)),
+                    now,
+                    now,
+                ),
             )
             row = conn.execute(
                 "SELECT * FROM sections WHERE id = ?", (cursor.lastrowid,)
@@ -766,13 +816,15 @@ class Database:
         return _row_to_section(row)
 
     def update_section(self, section_id: int, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"name", "description", "sort_order", "is_collapsed"}
+        allowed = {"name", "description", "source_path", "sort_order", "is_collapsed"}
         updates: dict[str, Any] = {}
         for key, value in fields.items():
             if key not in allowed:
                 continue
             if key == "name":
                 updates[key] = _require_non_empty(value, "name")
+            elif key == "source_path":
+                updates[key] = _normalize_source_path(value)
             elif key == "is_collapsed":
                 updates[key] = int(bool(value))
             elif key == "sort_order":
@@ -981,8 +1033,10 @@ class Database:
         name: str,
         actions: list[dict[str, Any]],
         description: str = "",
+        source_path: str | None = None,
     ) -> dict[str, Any]:
         clean_section_name = _require_non_empty(name, "name")
+        clean_source_path = _normalize_source_path(source_path)
         now = _utc_now_iso()
         with self._connect() as conn:
             max_row = conn.execute(
@@ -992,11 +1046,20 @@ class Database:
             cursor = conn.execute(
                 """
                 INSERT INTO sections (
-                    name, description, sort_order, is_collapsed, created_at, updated_at
+                    name, description, source_path, sort_order, is_collapsed,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (clean_section_name, description, section_sort_order, 0, now, now),
+                (
+                    clean_section_name,
+                    description,
+                    clean_source_path,
+                    section_sort_order,
+                    0,
+                    now,
+                    now,
+                ),
             )
             section_id = int(cursor.lastrowid)
 
@@ -1029,6 +1092,197 @@ class Database:
                         now,
                     ),
                 )
+
+            section_row = conn.execute(
+                "SELECT * FROM sections WHERE id = ?", (section_id,)
+            ).fetchone()
+            action_rows = conn.execute(
+                "SELECT * FROM actions WHERE section_id = ? ORDER BY sort_order ASC, id ASC",
+                (section_id,),
+            ).fetchall()
+
+        section = _row_to_section(section_row)
+        section["actions"] = [_row_to_action(row) for row in action_rows]
+        return section
+
+    def _validate_bulk_action_spec(
+        self, spec: dict[str, Any], default_sort_order: int
+    ) -> dict[str, Any]:
+        if not isinstance(spec, dict):
+            raise ValueError("Each action must be an object")
+        return {
+            "name": _require_non_empty(spec.get("name", ""), "name"),
+            "start_cmd": _require_non_empty(spec.get("start_cmd", ""), "start_cmd"),
+            "cwd": _require_non_empty(spec.get("cwd", ""), "cwd"),
+            "category": _validate_category(spec.get("category", "custom")),
+            "stop_cmd": spec.get("stop_cmd"),
+            "env_json": _serialize_env_vars(spec.get("env_vars")),
+            "status_cmd": spec.get("status_cmd"),
+            "is_one_shot": int(bool(spec.get("is_one_shot", False))),
+            "sort_order": int(spec.get("sort_order", default_sort_order)),
+        }
+
+    def validate_bulk_actions(self, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Validate a batch of action payloads without mutating the database."""
+        return [
+            self._validate_bulk_action_spec(spec, idx)
+            for idx, spec in enumerate(actions)
+        ]
+
+    def append_actions_to_section(
+        self,
+        section_id: int,
+        actions: list[dict[str, Any]],
+        *,
+        source_path: str | None = None,
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Atomically append only non-duplicate actions to an existing section."""
+        # Lazy import avoids importing scanner parsers when only Database is needed.
+        from backend.repo_scanner import action_dedup_key
+
+        clean_source_path = _normalize_source_path(source_path)
+        now = _utc_now_iso()
+
+        with self._connect() as conn:
+            section_row = conn.execute(
+                "SELECT * FROM sections WHERE id = ?", (section_id,)
+            ).fetchone()
+            if section_row is None:
+                return None, 0
+
+            existing_rows = conn.execute(
+                "SELECT * FROM actions WHERE section_id = ? ORDER BY sort_order ASC, id ASC",
+                (section_id,),
+            ).fetchall()
+            seen_keys = {action_dedup_key(_row_to_action(row)) for row in existing_rows}
+            next_sort_order = (
+                max((int(row["sort_order"]) for row in existing_rows), default=-1) + 1
+            )
+
+            added_count = 0
+            for spec in actions:
+                key = action_dedup_key(spec)
+                if key in seen_keys:
+                    continue
+                validated = self._validate_bulk_action_spec(spec, next_sort_order)
+                seen_keys.add(key)
+                conn.execute(
+                    """
+                    INSERT INTO actions (
+                        section_id, name, category, start_cmd, stop_cmd, cwd,
+                        env_vars, status_cmd, is_one_shot, sort_order, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(section_id),
+                        validated["name"],
+                        validated["category"],
+                        validated["start_cmd"],
+                        validated["stop_cmd"],
+                        validated["cwd"],
+                        validated["env_json"],
+                        validated["status_cmd"],
+                        validated["is_one_shot"],
+                        next_sort_order,
+                        now,
+                        now,
+                    ),
+                )
+                next_sort_order += 1
+                added_count += 1
+
+            # Backfill source_path only if the section doesn't already have one linked.
+            current_source = section_row["source_path"]
+            if clean_source_path and not current_source:
+                conn.execute(
+                    "UPDATE sections SET source_path = ?, updated_at = ? WHERE id = ?",
+                    (clean_source_path, now, int(section_id)),
+                )
+            elif added_count > 0:
+                conn.execute(
+                    "UPDATE sections SET updated_at = ? WHERE id = ?",
+                    (now, int(section_id)),
+                )
+
+            updated_section_row = conn.execute(
+                "SELECT * FROM sections WHERE id = ?", (section_id,)
+            ).fetchone()
+            action_rows = conn.execute(
+                "SELECT * FROM actions WHERE section_id = ? ORDER BY sort_order ASC, id ASC",
+                (section_id,),
+            ).fetchall()
+
+        section = _row_to_section(updated_section_row)
+        section["actions"] = [_row_to_action(row) for row in action_rows]
+        return section, added_count
+
+    def replace_section_actions(
+        self,
+        section_id: int,
+        actions: list[dict[str, Any]],
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        source_path: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically replace all actions in a section after validating every incoming item."""
+        clean_name = _require_non_empty(name, "name") if name is not None else None
+        clean_source_path = (
+            _normalize_source_path(source_path) if source_path is not None else None
+        )
+        # Validate all incoming actions before opening a destructive DELETE transaction.
+        validated_actions = [
+            self._validate_bulk_action_spec(spec, idx)
+            for idx, spec in enumerate(actions)
+        ]
+        now = _utc_now_iso()
+
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM sections WHERE id = ?", (section_id,)
+            ).fetchone()
+            if existing is None:
+                return None
+
+            conn.execute("DELETE FROM actions WHERE section_id = ?", (section_id,))
+            for idx, validated in enumerate(validated_actions):
+                conn.execute(
+                    """
+                    INSERT INTO actions (
+                        section_id, name, category, start_cmd, stop_cmd, cwd,
+                        env_vars, status_cmd, is_one_shot, sort_order, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(section_id),
+                        validated["name"],
+                        validated["category"],
+                        validated["start_cmd"],
+                        validated["stop_cmd"],
+                        validated["cwd"],
+                        validated["env_json"],
+                        validated["status_cmd"],
+                        validated["is_one_shot"],
+                        idx,
+                        now,
+                        now,
+                    ),
+                )
+
+            updates: dict[str, Any] = {"updated_at": now}
+            if clean_name is not None:
+                updates["name"] = clean_name
+            if description is not None:
+                updates["description"] = description
+            if source_path is not None:
+                updates["source_path"] = clean_source_path
+            assignments = ", ".join(f"{col} = ?" for col in updates)
+            conn.execute(
+                f"UPDATE sections SET {assignments} WHERE id = ?",
+                [*updates.values(), int(section_id)],
+            )
 
             section_row = conn.execute(
                 "SELECT * FROM sections WHERE id = ?", (section_id,)

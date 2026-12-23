@@ -15,7 +15,13 @@ from backend.config import APP_NAME
 from backend.db import Database
 from backend.os_adapters import OSAdapter
 from backend.process_manager import ActionAlreadyRunningError, ProcessManager
-from backend.repo_scanner import scan_repository
+from backend.repo_scanner import (
+    action_dedup_key,
+    diff_scanned_actions,
+    extract_section_source_path,
+    find_section_conflicts,
+    scan_repository,
+)
 from backend.yaml_io import (
     export_board_to_yaml,
     find_unresolved_action_refs,
@@ -30,11 +36,13 @@ class SectionCreate(BaseModel):
     name: str
     description: str = ""
     is_collapsed: bool = False
+    source_path: str | None = None
 
 
 class SectionUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
+    source_path: str | None = None
     sort_order: int | None = None
     is_collapsed: bool | None = None
 
@@ -77,6 +85,9 @@ class RepoImportRequest(BaseModel):
     name: str
     description: str = ""
     actions: list[dict[str, Any]]
+    source_path: str | None = None
+    mode: Literal["create_new", "add_diff", "override"] = "create_new"
+    target_section_id: int | None = None
 
 
 class YamlPreviewRequest(BaseModel):
@@ -155,6 +166,7 @@ async def create_section(payload: SectionCreate, request: Request) -> dict[str, 
             name=payload.name,
             description=payload.description,
             is_collapsed=payload.is_collapsed,
+            source_path=payload.source_path,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -391,12 +403,72 @@ async def clear_action_logs(action_id: int, request: Request) -> dict[str, Any]:
     return {"cleared": True, "action_id": action_id}
 
 
-@router.post("/api/repo/scan")
-async def repo_scan(payload: RepoScanRequest) -> dict[str, Any]:
+@router.post("/api/sections/{section_id}/rescan")
+async def rescan_section(section_id: int, request: Request) -> dict[str, Any]:
+    db = _get_db(request)
+    section = _require_section(db, section_id)
+    repo_path = extract_section_source_path(section)
+    if not repo_path:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Section has no linked repository path to rescan",
+        )
     try:
-        return await asyncio.to_thread(scan_repository, payload.path)
+        scan = await asyncio.to_thread(scan_repository, repo_path)
     except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    existing_actions = db.list_actions(section_id)
+    existing_keys = {action_dedup_key(action) for action in existing_actions}
+    new_actions, existing_matches = diff_scanned_actions(scan["actions"], existing_actions)
+    annotated_actions: list[dict[str, Any]] = []
+    for action in scan["actions"]:
+        exists = action_dedup_key(action) in existing_keys
+        annotated_actions.append(
+            {
+                **action,
+                "already_exists": exists,
+                "existing_in_section_ids": [section["id"]] if exists else [],
+            }
+        )
+
+    return {
+        "section_id": section["id"],
+        "section_name": section["name"],
+        "repo_path": scan["repo_path"],
+        "detected_stack": scan["detected_stack"],
+        "actions": annotated_actions,
+        "new_count": len(new_actions),
+        "existing_count": len(existing_matches),
+    }
+
+
+@router.post("/api/repo/scan")
+async def repo_scan(payload: RepoScanRequest, request: Request) -> dict[str, Any]:
+    try:
+        result = await asyncio.to_thread(scan_repository, payload.path)
+    except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    db = _get_db(request)
+    existing_sections = db.list_sections_with_actions()
+    conflicts, existing_keys_map = find_section_conflicts(
+        result["repo_path"],
+        result["suggested_section_name"],
+        existing_sections,
+        result["actions"],
+    )
+    annotated_actions: list[dict[str, Any]] = []
+    for action in result["actions"]:
+        key = action_dedup_key(action)
+        matching_ids = [
+            conflict["section_id"]
+            for conflict in conflicts
+            if key in existing_keys_map.get(conflict["section_id"], set())
+        ]
+        annotated_actions.append({**action, "existing_in_section_ids": matching_ids})
+
+    return {**result, "actions": annotated_actions, "conflicts": conflicts}
 
 
 @router.post("/api/repo/import", status_code=status.HTTP_201_CREATED)
@@ -404,14 +476,61 @@ async def repo_import(payload: RepoImportRequest, request: Request) -> dict[str,
     db = _get_db(request)
     pm = _get_pm(request)
     try:
-        section = db.bulk_create_section_with_actions(
-            name=payload.name,
-            actions=payload.actions,
-            description=payload.description,
+        if payload.mode == "create_new":
+            section = db.bulk_create_section_with_actions(
+                name=payload.name,
+                actions=payload.actions,
+                description=payload.description,
+                source_path=payload.source_path,
+            )
+            return _enrich_section(section, pm)
+
+        if payload.target_section_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="target_section_id is required when mode is add_diff or override",
+            )
+        _require_section(db, payload.target_section_id)
+
+        if payload.mode == "add_diff":
+            section, added_count = db.append_actions_to_section(
+                payload.target_section_id,
+                payload.actions,
+                source_path=payload.source_path,
+            )
+            if section is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Section {payload.target_section_id} not found",
+                )
+            return {
+                **_enrich_section(section, pm),
+                "added_count": added_count,
+                "mode": "add_diff",
+            }
+
+        # mode == "override": validate incoming payload BEFORE stopping running actions.
+        db.validate_bulk_actions(payload.actions)
+        active_ids = set(pm.get_active_action_ids())
+        for action in db.list_actions(payload.target_section_id):
+            if action["id"] in active_ids:
+                await pm.stop_action(action["id"])
+
+        section = db.replace_section_actions(
+            payload.target_section_id,
+            payload.actions,
+            name=payload.name or None,
+            description=payload.description or None,
+            source_path=payload.source_path,
         )
+        if section is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Section {payload.target_section_id} not found",
+            )
+        return {**_enrich_section(section, pm), "mode": "override"}
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return _enrich_section(section, pm)
 
 
 async def _pump_websocket(

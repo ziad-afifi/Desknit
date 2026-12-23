@@ -92,11 +92,18 @@ function cacheElements() {
   el.actionOneShot = document.getElementById("action-one-shot");
 
   el.importModal = document.getElementById("import-modal");
+  el.importModalTitle = document.getElementById("import-modal-title");
   el.importRepoPath = document.getElementById("import-repo-path");
   el.btnImportBrowse = document.getElementById("btn-import-browse");
   el.btnImportScan = document.getElementById("btn-import-scan");
   el.importBrowserHint = document.getElementById("import-browser-hint");
   el.importPreview = document.getElementById("import-preview");
+  el.importConflictBanner = document.getElementById("import-conflict-banner");
+  el.importConflictMessage = document.getElementById("import-conflict-message");
+  el.importConflictTargetWrap = document.getElementById("import-conflict-target-wrap");
+  el.importConflictTarget = document.getElementById("import-conflict-target");
+  el.importModeDiffDesc = document.getElementById("import-mode-diff-desc");
+  el.importModeOverrideDesc = document.getElementById("import-mode-override-desc");
   el.importSectionName = document.getElementById("import-section-name");
   el.importStackBadges = document.getElementById("import-stack-badges");
   el.importSelectAll = document.getElementById("import-select-all");
@@ -568,6 +575,22 @@ function renderSectionCard(section, index, totalCount) {
   downBtn.disabled = index === totalCount - 1;
   downBtn.addEventListener("click", () => moveSection(index, 1));
   controls.appendChild(downBtn);
+
+  const linkedSourcePath =
+    section.source_path ||
+    (section.description && section.description.startsWith("Imported from ")
+      ? section.description.slice("Imported from ".length).trim()
+      : "");
+  if (linkedSourcePath) {
+    const rescanBtn = document.createElement("button");
+    rescanBtn.type = "button";
+    rescanBtn.className = "btn-icon";
+    rescanBtn.title = "Rescan repo for new actions";
+    rescanBtn.setAttribute("aria-label", `Rescan section ${section.name}`);
+    rescanBtn.textContent = "↻";
+    rescanBtn.addEventListener("click", () => openRescanModal(section, linkedSourcePath));
+    controls.appendChild(rescanBtn);
+  }
 
   const editBtn = document.createElement("button");
   editBtn.type = "button";
@@ -1199,29 +1222,218 @@ function openActionModalWithPreset(preset = {}) {
 }
 
 function openImportModal() {
+  el.importModalTitle.textContent = "Import Repository";
   el.importBrowserHint.classList.toggle("hidden", hasNativeFolderPicker());
   el.btnImportBrowse.disabled = !hasNativeFolderPicker();
-  if (!state.importDraft) {
+  if (!state.importDraft || state.importDraft.is_rescan) {
+    state.importDraft = null;
     el.importPreview.classList.add("hidden");
+    el.importConflictBanner.classList.add("hidden");
+    el.btnImportConfirm.textContent = "Add Section";
     el.btnImportConfirm.disabled = true;
   }
   openModal(el.importModal);
   el.importRepoPath.focus();
 }
 
-function renderImportPreview(scanResult) {
+async function openRescanModal(section, sourcePath) {
+  el.importModalTitle.textContent = `Rescan Repository — ${section.name}`;
+  el.importBrowserHint.classList.toggle("hidden", hasNativeFolderPicker());
+  el.btnImportBrowse.disabled = !hasNativeFolderPicker();
+  el.importRepoPath.value = sourcePath || "";
+  el.importPreview.classList.add("hidden");
+  el.importConflictBanner.classList.add("hidden");
+  el.btnImportConfirm.disabled = true;
+  el.btnImportConfirm.textContent = "Scanning…";
+  openModal(el.importModal);
+
+  el.btnImportScan.disabled = true;
+  el.btnImportScan.textContent = "Scanning…";
+  try {
+    const result = await apiRequest(`/api/sections/${section.id}/rescan`, {
+      method: "POST",
+    });
+    renderImportPreview(
+      {
+        repo_path: result.repo_path,
+        suggested_section_name: result.section_name || section.name,
+        detected_stack: result.detected_stack || [],
+        actions: result.actions || [],
+        conflicts: [
+          {
+            section_id: result.section_id,
+            section_name: result.section_name || section.name,
+            source_path: result.repo_path,
+            relation: "exact_path",
+            diff_count: result.new_count ?? 0,
+            existing_count: result.existing_count ?? 0,
+            total_section_actions: (section.actions || []).length,
+          },
+        ],
+      },
+      { isRescan: true, rescanSectionId: result.section_id }
+    );
+  } catch (err) {
+    el.btnImportConfirm.textContent = "Add Section";
+    showToast(`Rescan failed: ${err.message}`, "error");
+  } finally {
+    el.btnImportScan.disabled = false;
+    el.btnImportScan.textContent = "Scan";
+  }
+}
+
+function getSelectedConflict() {
+  if (!state.importDraft || !Array.isArray(state.importDraft.conflicts)) return null;
+  const targetId = Number(state.importDraft.target_section_id);
+  return (
+    state.importDraft.conflicts.find((c) => Number(c.section_id) === targetId) ||
+    state.importDraft.conflicts[0] ||
+    null
+  );
+}
+
+function isActionExistingInTarget(action, targetSectionId) {
+  if (!targetSectionId) return false;
+  if (Array.isArray(action.existing_in_section_ids)) {
+    return action.existing_in_section_ids.includes(Number(targetSectionId));
+  }
+  return Boolean(action.already_exists);
+}
+
+function formatConflictRelationMessage(conflict, isRescan) {
+  const name = conflict.section_name || "existing section";
+  if (isRescan) {
+    if (conflict.diff_count === 0) {
+      return `Up to date — no new actions detected for "${name}"`;
+    }
+    return `Rescan found ${conflict.diff_count} new action(s) and ${conflict.existing_count} already in "${name}"`;
+  }
+  if (conflict.relation === "exact_path") {
+    return `Repository path is already imported in "${name}"`;
+  }
+  if (conflict.relation === "parent_path") {
+    return `Parent repository "${name}" is already imported`;
+  }
+  if (conflict.relation === "child_path") {
+    return `Subfolder "${name}" is already imported`;
+  }
+  return `A section named "${name}" already exists`;
+}
+
+function applyImportModeSelection({ resetChecks = false } = {}) {
+  const draft = state.importDraft;
+  if (!draft) return;
+
+  const hasConflicts = Array.isArray(draft.conflicts) && draft.conflicts.length > 0;
+  const mode = hasConflicts ? draft.mode : "create_new";
+  const conflict = hasConflicts ? getSelectedConflict() : null;
+  const targetSectionId = conflict ? Number(conflict.section_id) : null;
+
+  if (resetChecks) {
+    for (const action of draft.actions) {
+      if (mode === "add_diff" && targetSectionId !== null) {
+        action.selected = !isActionExistingInTarget(action, targetSectionId);
+      } else {
+        action.selected = true;
+      }
+    }
+  }
+
+  // Sync section name when targeting an existing section; restore suggested name for create_new.
+  if (mode === "create_new") {
+    if (!el.importSectionName.value.trim() || el.importSectionName.dataset.autoSynced === "true") {
+      el.importSectionName.value = draft.suggested_section_name || "";
+      el.importSectionName.dataset.autoSynced = "false";
+    }
+  } else if (conflict) {
+    el.importSectionName.value = conflict.section_name || draft.suggested_section_name || "";
+    el.importSectionName.dataset.autoSynced = "true";
+  }
+
+  for (const radio of el.importConflictBanner.querySelectorAll('input[name="import-mode"]')) {
+    radio.checked = radio.value === mode;
+    const label = radio.closest(".import-mode-option");
+    if (label) {
+      label.classList.toggle("is-selected", radio.value === mode);
+    }
+  }
+
+  if (hasConflicts && conflict) {
+    el.importConflictBanner.classList.remove("hidden");
+    el.importConflictBanner.classList.toggle("is-uptodate", draft.is_rescan && conflict.diff_count === 0);
+    el.importConflictMessage.textContent = formatConflictRelationMessage(conflict, draft.is_rescan);
+    el.importModeDiffDesc.textContent = `+${conflict.diff_count} new, ${conflict.existing_count} already exist`;
+    el.importModeOverrideDesc.textContent = `Replaces all actions in "${conflict.section_name}".`;
+  } else {
+    el.importConflictBanner.classList.add("hidden");
+    el.importConflictBanner.classList.remove("is-uptodate");
+  }
+
+  // Update row checkboxes and Exists badge / subtle dimming without rebuilding editable inputs.
+  const rows = el.importActionsTbody.querySelectorAll("tr");
+  draft.actions.forEach((action, idx) => {
+    const tr = rows[idx];
+    if (!tr) return;
+    const exists = targetSectionId !== null && isActionExistingInTarget(action, targetSectionId);
+    const shouldDim = mode === "add_diff" && exists;
+    tr.classList.toggle("import-row-existing", shouldDim);
+
+    const check = tr.querySelector('.col-check input[type="checkbox"]');
+    if (check) check.checked = Boolean(action.selected);
+
+    const existsBadge = tr.querySelector(".badge-exists");
+    if (existsBadge) {
+      existsBadge.classList.toggle("hidden", !exists || mode === "create_new");
+    }
+  });
+
+  updateImportConfirmState();
+}
+
+function renderImportPreview(scanResult, { isRescan = false, rescanSectionId = null } = {}) {
+  const conflicts = Array.isArray(scanResult.conflicts) ? scanResult.conflicts : [];
+  const defaultConflict = conflicts[0] || null;
+  let defaultMode = "create_new";
+  if (isRescan || (defaultConflict && defaultConflict.relation !== "same_name")) {
+    defaultMode = "add_diff";
+  }
+
   state.importDraft = {
     repo_path: scanResult.repo_path,
+    suggested_section_name: scanResult.suggested_section_name || "",
     section_name: scanResult.suggested_section_name || "",
     detected_stack: scanResult.detected_stack || [],
+    conflicts,
+    is_rescan: isRescan,
+    mode: defaultMode,
+    target_section_id: rescanSectionId ?? (defaultConflict ? defaultConflict.section_id : null),
     actions: (scanResult.actions || []).map((action) => ({
       ...action,
       selected: action.selected !== false,
     })),
   };
 
-  el.importSectionName.value = state.importDraft.section_name;
-  el.importStackBadges.innerHTML = "";
+  el.importSectionName.dataset.autoSynced = "false";
+  el.importSectionName.value = state.importDraft.suggested_section_name;
+
+  // Populate target selector when multiple conflicting sections exist.
+  el.importConflictTarget.replaceChildren();
+  if (conflicts.length > 1) {
+    for (const conflict of conflicts) {
+      const opt = document.createElement("option");
+      opt.value = String(conflict.section_id);
+      opt.textContent = `${conflict.section_name} (${conflict.relation.replace("_", " ")})`;
+      if (Number(conflict.section_id) === Number(state.importDraft.target_section_id)) {
+        opt.selected = true;
+      }
+      el.importConflictTarget.appendChild(opt);
+    }
+    el.importConflictTargetWrap.classList.remove("hidden");
+  } else {
+    el.importConflictTargetWrap.classList.add("hidden");
+  }
+
+  el.importStackBadges.replaceChildren();
   if (state.importDraft.detected_stack.length === 0) {
     const badge = document.createElement("span");
     badge.className = "badge";
@@ -1236,7 +1448,7 @@ function renderImportPreview(scanResult) {
     }
   }
 
-  el.importActionsTbody.innerHTML = "";
+  el.importActionsTbody.replaceChildren();
   const fragment = document.createDocumentFragment();
   state.importDraft.actions.forEach((action) => {
     const tr = document.createElement("tr");
@@ -1254,6 +1466,8 @@ function renderImportPreview(scanResult) {
     tr.appendChild(tdCheck);
 
     const tdName = document.createElement("td");
+    const nameWrap = document.createElement("div");
+    nameWrap.className = "import-name-cell";
     const nameInput = document.createElement("input");
     nameInput.type = "text";
     nameInput.className = "input input-compact";
@@ -1261,7 +1475,13 @@ function renderImportPreview(scanResult) {
     nameInput.addEventListener("input", () => {
       action.name = nameInput.value;
     });
-    tdName.appendChild(nameInput);
+    nameWrap.appendChild(nameInput);
+
+    const existsBadge = document.createElement("span");
+    existsBadge.className = "badge badge-exists hidden";
+    existsBadge.textContent = "Exists";
+    nameWrap.appendChild(existsBadge);
+    tdName.appendChild(nameWrap);
     tr.appendChild(tdName);
 
     const tdCat = document.createElement("td");
@@ -1314,19 +1534,36 @@ function renderImportPreview(scanResult) {
 
   el.importActionsTbody.appendChild(fragment);
   el.importPreview.classList.remove("hidden");
-  updateImportConfirmState();
+  applyImportModeSelection({ resetChecks: true });
 }
 
 function updateImportConfirmState() {
   if (!state.importDraft) {
+    el.btnImportConfirm.textContent = "Add Section";
     el.btnImportConfirm.disabled = true;
     el.importSelectAll.checked = false;
     return;
   }
+  const hasConflicts =
+    Array.isArray(state.importDraft.conflicts) && state.importDraft.conflicts.length > 0;
+  const mode = hasConflicts ? state.importDraft.mode : "create_new";
+  const conflict = hasConflicts ? getSelectedConflict() : null;
   const selectedCount = state.importDraft.actions.filter((a) => a.selected).length;
-  el.btnImportConfirm.disabled = selectedCount === 0 || !el.importSectionName.value.trim();
+
   el.importSelectAll.checked =
     state.importDraft.actions.length > 0 && selectedCount === state.importDraft.actions.length;
+
+  if (mode === "add_diff" && conflict) {
+    el.btnImportConfirm.textContent =
+      selectedCount > 0 ? `Add ${selectedCount} New Action(s)` : "No New Actions";
+    el.btnImportConfirm.disabled = selectedCount === 0;
+  } else if (mode === "override" && conflict) {
+    el.btnImportConfirm.textContent = `Override "${conflict.section_name}"`;
+    el.btnImportConfirm.disabled = selectedCount === 0;
+  } else {
+    el.btnImportConfirm.textContent = "Add Section";
+    el.btnImportConfirm.disabled = selectedCount === 0 || !el.importSectionName.value.trim();
+  }
 }
 
 async function scanRepositoryPath(repoPath) {
@@ -1336,6 +1573,7 @@ async function scanRepositoryPath(repoPath) {
     return;
   }
 
+  el.importModalTitle.textContent = "Import Repository";
   el.btnImportScan.disabled = true;
   el.btnImportScan.textContent = "Scanning…";
   try {
@@ -1343,6 +1581,7 @@ async function scanRepositoryPath(repoPath) {
       method: "POST",
       body: { path: trimmed },
     });
+    el.importModalTitle.textContent = "Import Repository";
     renderImportPreview(result);
     showToast(`Detected ${result.actions?.length || 0} action(s)`, "success");
   } catch (err) {
@@ -1525,7 +1764,23 @@ function bindEvents() {
     }
   });
 
-  el.importSectionName.addEventListener("input", updateImportConfirmState);
+  el.importSectionName.addEventListener("input", () => {
+    el.importSectionName.dataset.autoSynced = "false";
+    updateImportConfirmState();
+  });
+
+  el.importConflictTarget.addEventListener("change", () => {
+    if (!state.importDraft) return;
+    state.importDraft.target_section_id = Number(el.importConflictTarget.value);
+    applyImportModeSelection({ resetChecks: true });
+  });
+
+  el.importConflictBanner.addEventListener("change", (event) => {
+    const target = event.target;
+    if (!state.importDraft || !target || target.name !== "import-mode") return;
+    state.importDraft.mode = target.value;
+    applyImportModeSelection({ resetChecks: true });
+  });
 
   el.importSelectAll.addEventListener("change", () => {
     if (!state.importDraft) return;
@@ -1539,8 +1794,50 @@ function bindEvents() {
     updateImportConfirmState();
   });
 
+  const submitImportRequest = async (mode, conflict, sectionName, selectedActions) => {
+    const repoPath = state.importDraft.repo_path;
+    const body = {
+      name: sectionName || (conflict ? conflict.section_name : state.importDraft.suggested_section_name),
+      description: `Imported from ${repoPath}`,
+      source_path: repoPath,
+      mode,
+      actions: selectedActions,
+    };
+    if (mode !== "create_new" && conflict) {
+      body.target_section_id = conflict.section_id;
+    }
+
+    const resultSection = await apiRequest("/api/repo/import", {
+      method: "POST",
+      body,
+    });
+    state.importDraft = null;
+    closeModal(el.importModal);
+
+    if (mode === "add_diff" && conflict) {
+      const addedCount = resultSection?.added_count ?? selectedActions.length;
+      showToast(`Added ${addedCount} new action(s) to "${conflict.section_name}"`, "success");
+    } else if (mode === "override" && conflict) {
+      showToast(
+        `Overrode "${conflict.section_name}" (${selectedActions.length} actions)`,
+        "success"
+      );
+    } else {
+      showToast(`Imported "${body.name}" (${selectedActions.length} actions)`, "success");
+    }
+
+    await loadSections();
+    if (resultSection?.actions?.length > 0) {
+      selectAction(resultSection.actions[0].id);
+    }
+  };
+
   el.btnImportConfirm.addEventListener("click", async () => {
     if (!state.importDraft) return;
+    const hasConflicts =
+      Array.isArray(state.importDraft.conflicts) && state.importDraft.conflicts.length > 0;
+    const mode = hasConflicts ? state.importDraft.mode : "create_new";
+    const conflict = hasConflicts ? getSelectedConflict() : null;
     const sectionName = el.importSectionName.value.trim();
     const selectedActions = state.importDraft.actions
       .filter((a) => a.selected)
@@ -1555,24 +1852,25 @@ function bindEvents() {
         is_one_shot: Boolean(a.is_one_shot),
       }));
 
-    if (!sectionName || selectedActions.length === 0) return;
+    if (selectedActions.length === 0) return;
+    if (mode === "create_new" && !sectionName) return;
+
+    if (mode === "override" && conflict) {
+      openConfirmModal(
+        `Override section "${conflict.section_name}"? Existing actions in this section will be replaced with the ${selectedActions.length} selected action(s).`,
+        async () => {
+          try {
+            await submitImportRequest(mode, conflict, sectionName, selectedActions);
+          } catch (err) {
+            showToast(`Override failed: ${err.message}`, "error");
+          }
+        }
+      );
+      return;
+    }
 
     try {
-      const createdSection = await apiRequest("/api/repo/import", {
-        method: "POST",
-        body: {
-          name: sectionName,
-          description: `Imported from ${state.importDraft.repo_path}`,
-          actions: selectedActions,
-        },
-      });
-      state.importDraft = null;
-      closeModal(el.importModal);
-      showToast(`Imported "${sectionName}" (${selectedActions.length} actions)`, "success");
-      await loadSections();
-      if (createdSection?.actions?.length > 0) {
-        selectAction(createdSection.actions[0].id);
-      }
+      await submitImportRequest(mode, conflict, sectionName, selectedActions);
     } catch (err) {
       showToast(`Import failed: ${err.message}`, "error");
     }

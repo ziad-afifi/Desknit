@@ -9,7 +9,13 @@ import pytest
 
 from backend.config import VALID_ACTION_CATEGORIES
 from backend.db import Database
-from backend.repo_scanner import scan_repository
+from backend.repo_scanner import (
+    diff_scanned_actions,
+    extract_section_source_path,
+    find_section_conflicts,
+    normalize_path_key,
+    scan_repository,
+)
 
 
 def _by_cmd(result: dict) -> dict[str, dict]:
@@ -552,3 +558,111 @@ def test_scan_desknit_repo_layout() -> None:
     assert "Tests: pytest" in by_name
     assert "Lint: ruff" in by_name
     assert "Preview: website" in by_name
+
+
+def test_conflict_detection_relations_and_priority(tmp_path: Path) -> None:
+    repo = tmp_path / "monorepo"
+    child = repo / "frontend"
+    other = tmp_path / "other"
+    child.mkdir(parents=True)
+    other.mkdir()
+
+    existing_sections = [
+        {
+            "id": 40,
+            "name": "monorepo",
+            "description": "manual section with same name",
+            "source_path": None,
+            "actions": [],
+        },
+        {
+            "id": 30,
+            "name": "Frontend Subfolder",
+            "description": f"Imported from {child}",
+            "source_path": None,
+            "actions": [
+                {"start_cmd": "npm run dev", "cwd": str(child)},
+            ],
+        },
+        {
+            "id": 20,
+            "name": "Workspace Root",
+            "description": "",
+            "source_path": str(tmp_path),
+            "actions": [
+                {"start_cmd": "npm run test", "cwd": str(repo)},
+            ],
+        },
+        {
+            "id": 10,
+            "name": "Monorepo Exact",
+            "description": "",
+            "source_path": f"{repo}/",
+            "actions": [
+                {"start_cmd": "npm run dev", "cwd": f"{child}/"},
+                {"start_cmd": "make lint", "cwd": str(repo)},
+            ],
+        },
+        {
+            "id": 50,
+            "name": "Unrelated",
+            "description": "",
+            "source_path": str(other),
+            "actions": [],
+        },
+    ]
+
+    scanned_actions = [
+        {"name": "dev", "start_cmd": "npm run dev", "cwd": str(child)},
+        {"name": "test", "start_cmd": "npm run test", "cwd": str(repo)},
+        {"name": "build", "start_cmd": "npm run build", "cwd": str(child)},
+    ]
+
+    conflicts, existing_keys_map = find_section_conflicts(
+        repo, "monorepo", existing_sections, scanned_actions
+    )
+    assert [c["section_id"] for c in conflicts] == [10, 20, 30, 40]
+    assert [c["relation"] for c in conflicts] == [
+        "exact_path",
+        "parent_path",
+        "child_path",
+        "same_name",
+    ]
+    assert conflicts[0]["diff_count"] == 2
+    assert conflicts[0]["existing_count"] == 1
+    assert conflicts[0]["total_section_actions"] == 2
+    assert conflicts[1]["diff_count"] == 2
+    assert conflicts[1]["existing_count"] == 1
+    assert conflicts[2]["diff_count"] == 2
+    assert conflicts[2]["existing_count"] == 1
+    assert conflicts[3]["diff_count"] == 3
+    assert conflicts[3]["existing_count"] == 0
+    assert 50 not in existing_keys_map
+
+
+def test_diff_and_path_normalization_helpers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo = tmp_path / "demo"
+    repo.mkdir()
+
+    assert normalize_path_key("~/demo/") == str(repo.resolve())
+    assert extract_section_source_path(
+        {"source_path": str(repo), "description": "Imported from /wrong"}
+    ) == str(repo)
+    assert extract_section_source_path(
+        {"source_path": "", "description": f"  Imported from {repo}  ".lstrip()}
+    ) == str(repo)
+    assert extract_section_source_path({"source_path": None, "description": "Custom"}) is None
+
+    scanned = [
+        {"name": "Dev", "start_cmd": "npm run dev", "cwd": "~/demo/"},
+        {"name": "Build", "start_cmd": "npm run build", "cwd": str(repo)},
+    ]
+    existing = [
+        {"name": "Custom Dev", "start_cmd": "  npm run dev  ", "cwd": str(repo)},
+    ]
+    new_actions, matches = diff_scanned_actions(scanned, existing)
+    assert [a["name"] for a in new_actions] == ["Build"]
+    assert [a["name"] for a in matches] == ["Dev"]

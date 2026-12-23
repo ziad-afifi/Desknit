@@ -862,3 +862,118 @@ def scan_repository(repo_path: Path | str) -> dict[str, Any]:
         "detected_stack": tags,
         "actions": _deduplicate_actions(actions),
     }
+
+
+_IMPORTED_DESC_PREFIX = "Imported from "
+_CONFLICT_RELATION_RANK = {
+    "exact_path": 0,
+    "parent_path": 1,
+    "child_path": 2,
+    "same_name": 3,
+}
+
+
+def extract_section_source_path(section: dict[str, Any]) -> str | None:
+    """Return a section's linked repo path, falling back to legacy description prefix."""
+    raw_source = section.get("source_path")
+    if isinstance(raw_source, str) and raw_source.strip():
+        return raw_source.strip()
+    desc = section.get("description")
+    if isinstance(desc, str) and desc.startswith(_IMPORTED_DESC_PREFIX):
+        parsed = desc[len(_IMPORTED_DESC_PREFIX) :].strip()
+        return parsed or None
+    return None
+
+
+def normalize_path_key(raw_path: str | Path | None) -> str:
+    """Normalize a path string so trailing slashes and `~` compare consistently."""
+    if raw_path is None:
+        return ""
+    text = str(raw_path).strip()
+    if not text:
+        return ""
+    try:
+        return str(Path(text).expanduser().resolve())
+    except (OSError, RuntimeError):
+        return text
+
+
+def action_dedup_key(action: dict[str, Any]) -> tuple[str, str]:
+    """Build the canonical deduplication key `(start_cmd, normalized_cwd)` for an action."""
+    return (
+        str(action.get("start_cmd") or "").strip(),
+        normalize_path_key(action.get("cwd")),
+    )
+
+
+def diff_scanned_actions(
+    scanned_actions: list[dict[str, Any]],
+    existing_actions: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split scanned actions into `(new_actions, existing_matches)` without mutating inputs."""
+    existing_keys = {action_dedup_key(action) for action in existing_actions}
+    new_actions: list[dict[str, Any]] = []
+    existing_matches: list[dict[str, Any]] = []
+    for action in scanned_actions:
+        if action_dedup_key(action) in existing_keys:
+            existing_matches.append(action)
+        else:
+            new_actions.append(action)
+    return new_actions, existing_matches
+
+
+def find_section_conflicts(
+    repo_path: str | Path,
+    suggested_name: str,
+    existing_sections: list[dict[str, Any]],
+    scanned_actions: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[int, set[tuple[str, str]]]]:
+    """Detect path/name conflicts against existing sections and compute per-section diffs."""
+    target_path = Path(repo_path).expanduser().resolve()
+    target_name_lower = suggested_name.strip().lower()
+    ranked_conflicts: list[tuple[int, int, dict[str, Any]]] = []
+    existing_keys_map: dict[int, set[tuple[str, str]]] = {}
+
+    for section in existing_sections:
+        sec_id = int(section["id"])
+        sec_name = str(section.get("name") or "")
+        sec_source = extract_section_source_path(section)
+        relation: str | None = None
+
+        if sec_source:
+            try:
+                sec_path = Path(sec_source).expanduser().resolve()
+            except (OSError, RuntimeError):
+                sec_path = None
+            if sec_path is not None:
+                if target_path == sec_path:
+                    relation = "exact_path"
+                elif target_path.is_relative_to(sec_path):
+                    relation = "parent_path"
+                elif sec_path.is_relative_to(target_path):
+                    relation = "child_path"
+
+        if relation is None and sec_name.strip().lower() == target_name_lower:
+            relation = "same_name"
+
+        if relation is None:
+            continue
+
+        sec_actions = list(section.get("actions") or [])
+        new_actions, existing_matches = diff_scanned_actions(scanned_actions, sec_actions)
+        existing_keys_map[sec_id] = {action_dedup_key(a) for a in sec_actions}
+
+        conflict = {
+            "section_id": sec_id,
+            "section_name": sec_name,
+            "source_path": sec_source,
+            "relation": relation,
+            "diff_count": len(new_actions),
+            "existing_count": len(existing_matches),
+            "total_section_actions": len(sec_actions),
+        }
+        ranked_conflicts.append((_CONFLICT_RELATION_RANK[relation], sec_id, conflict))
+
+    ranked_conflicts.sort(key=lambda item: (item[0], item[1]))
+    conflicts = [item[2] for item in ranked_conflicts]
+    return conflicts, existing_keys_map

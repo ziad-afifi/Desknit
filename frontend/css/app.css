@@ -1122,6 +1122,133 @@ input[type="checkbox"] {
   text-align: center !important;
 }
 
+/* Import conflict & rescan banner */
+.import-conflict-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.import-conflict-banner.is-uptodate {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.import-conflict-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.import-conflict-message {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fde68a;
+}
+
+.import-conflict-banner.is-uptodate .import-conflict-message {
+  color: #6ee7b7;
+}
+
+.import-conflict-target-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.import-conflict-target-wrap .input {
+  width: auto;
+  min-width: 170px;
+}
+
+.import-conflict-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.import-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(15, 17, 23, 0.65);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.import-mode-option:hover {
+  border-color: var(--border-strong);
+  background: rgba(29, 34, 46, 0.85);
+}
+
+.import-mode-option.is-selected {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.import-mode-option input[type="radio"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.import-mode-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.import-mode-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.import-mode-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.import-row-existing {
+  opacity: 0.58;
+}
+
+.import-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.import-name-cell .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.badge-exists {
+  flex-shrink: 0;
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.12);
+  font-size: 10px;
+}
+
+@media (max-width: 720px) {
+  .import-conflict-modes {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Chat Drawer */
 .chat-drawer {
   position: fixed;
