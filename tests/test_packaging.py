@@ -20,7 +20,7 @@ def test_pyproject_version_and_entrypoints() -> None:
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
 
     assert data["project"]["name"] == "desknit"
-    assert data["project"]["version"] == "1.0.0"
+    assert data["project"]["version"] == "1.1.0"
     scripts = data["project"]["scripts"]
     assert scripts["desknit"] == "backend.main:main"
     assert scripts["desknit-mcp"] == "backend.mcp_server:main"
