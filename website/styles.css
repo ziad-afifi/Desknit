@@ -562,11 +562,96 @@ pre {
 .preview-img {
   width: 100%;
   height: auto;
+  aspect-ratio: 1420 / 817;
   display: block;
   object-fit: contain;
   background: #0F1115;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
+}
+
+.enhanced-stage[hidden],
+.preview-img[hidden] {
+  display: none;
+}
+
+.enhanced-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1420 / 817;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #0B0D10;
+  border: 1px solid var(--border-subtle);
+  display: grid;
+  place-items: center;
+}
+
+.enhanced-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.enhanced-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    transparent 42%,
+    rgba(7, 9, 12, 0.72) 86%,
+    rgba(7, 9, 12, 0.94) 100%
+  );
+  box-shadow: inset 0 0 36px rgba(7, 9, 12, 0.75);
+}
+
+.enhanced-card {
+  position: relative;
+  z-index: 2;
+  max-width: 440px;
+  padding: 24px 28px;
+  margin: 0 16px;
+  border-radius: 12px;
+  background: rgba(15, 17, 21, 0.86);
+  border: 1px solid rgba(52, 59, 73, 0.85);
+  text-align: center;
+  box-shadow: 0 18px 48px -12px rgba(7, 9, 12, 0.75);
+}
+
+.enhanced-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 11px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.12);
+  color: #7CA8FF;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.enhanced-title {
+  margin: 0 0 8px;
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #E6E8EC;
+}
+
+.enhanced-sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #9AA1AE;
 }
 
 /* 4 Feature Cards */
