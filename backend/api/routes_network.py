@@ -488,6 +488,7 @@ async def setup_status(request: Request) -> dict[str, Any]:
 
     ollama_reachable = False
     worker_ready = False
+    installed_models: set[str] = set()
     try:
         # Disable trust_env so local loopback probes never detour through HTTP_PROXY.
         async with httpx.AsyncClient(
@@ -502,17 +503,21 @@ async def setup_status(request: Request) -> dict[str, Any]:
                 if isinstance(models, list):
                     for item in models:
                         if isinstance(item, dict):
-                            name = str(item.get("name") or item.get("model") or "")
-                            if name and _model_matches_worker(name):
-                                worker_ready = True
-                                break
+                            name = str(item.get("name") or item.get("model") or "").strip()
+                            if name:
+                                installed_models.add(name)
+                                if _model_matches_worker(name):
+                                    worker_ready = True
     except Exception:
         ollama_reachable = False
         worker_ready = False
+        installed_models = set()
 
     return {
         "ollama_reachable": ollama_reachable,
         "desknit_worker_ready": worker_ready,
+        "ollama_models": sorted(installed_models),
+        "current_ollama_model": llm_settings.get("ollama_model", ""),
         "has_external_api_key": secrets_store.has_secret(_EXTERNAL_API_KEY_SECRET),
         "ui": db.get_ui_settings(),
     }

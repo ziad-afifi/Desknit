@@ -44,6 +44,8 @@ export function createSetupController({
   const el = {
     modal: document.getElementById("setup-modal"),
     ollamaStatusPill: document.getElementById("setup-ollama-status"),
+    ollamaModelWrap: document.getElementById("setup-ollama-model-wrap"),
+    ollamaModelSelect: document.getElementById("setup-ollama-model-select"),
     ollamaCmdText: document.getElementById("setup-ollama-cmd"),
     btnCopyOllamaCmd: document.getElementById("btn-setup-copy-ollama-cmd"),
     btnUseOllama: document.getElementById("btn-setup-use-ollama"),
@@ -60,20 +62,53 @@ export function createSetupController({
     pillEl.className = variant ? `setup-status-pill ${variant}` : "setup-status-pill";
   }
 
+  function pickDefaultOllamaModel(models, currentModel) {
+    const workerMatch = models.find((name) => {
+      const lower = name.toLowerCase();
+      return lower === "desknit-worker" || lower.startsWith("desknit-worker:");
+    });
+    if (workerMatch) return workerMatch;
+    if (currentModel && models.includes(currentModel)) return currentModel;
+    return models[0] || "";
+  }
+
   function renderSetupStatus(status) {
     if (!status) return;
-    if (status.ollama_reachable && status.desknit_worker_ready) {
+    const models = Array.isArray(status.ollama_models)
+      ? status.ollama_models.filter((item) => typeof item === "string" && item.trim())
+      : [];
+
+    if (status.ollama_reachable && models.length > 0) {
+      setStatusPill(el.ollamaStatusPill, `Ollama ready (${models.length} model(s))`, "is-ready");
+      if (el.ollamaModelSelect && el.ollamaModelWrap) {
+        const options = models.map((modelName) => {
+          const opt = document.createElement("option");
+          opt.value = modelName;
+          opt.textContent = modelName;
+          return opt;
+        });
+        el.ollamaModelSelect.replaceChildren(...options);
+        el.ollamaModelSelect.value = pickDefaultOllamaModel(
+          models,
+          status.current_ollama_model || ""
+        );
+        el.ollamaModelWrap.classList.remove("hidden");
+      }
+    } else if (status.ollama_reachable && status.desknit_worker_ready) {
       setStatusPill(el.ollamaStatusPill, "Ollama & worker ready", "is-ready");
+      el.ollamaModelWrap?.classList.add("hidden");
     } else if (status.ollama_reachable) {
-      setStatusPill(el.ollamaStatusPill, "Ollama running (model missing)", "is-warn");
+      setStatusPill(el.ollamaStatusPill, "Ollama running (no models installed)", "is-warn");
+      el.ollamaModelWrap?.classList.add("hidden");
     } else {
       setStatusPill(el.ollamaStatusPill, "Ollama not running", "");
+      el.ollamaModelWrap?.classList.add("hidden");
     }
 
     if (status.has_external_api_key) {
       setStatusPill(el.extKeyPill, "API key saved", "is-ready");
     } else {
-      setStatusPill(el.extKeyPill, "Not configured", "");
+      setStatusPill(el.extKeyPill, "Local or cloud", "");
     }
   }
 
@@ -122,9 +157,16 @@ export function createSetupController({
   async function handleUseOllama() {
     if (el.btnUseOllama) el.btnUseOllama.disabled = true;
     try {
+      const payload = { provider_mode: "ollama", llm_enabled: true };
+      const isPickerVisible =
+        el.ollamaModelWrap && !el.ollamaModelWrap.classList.contains("hidden");
+      const selectedModel = el.ollamaModelSelect ? el.ollamaModelSelect.value.trim() : "";
+      if (isPickerVisible && selectedModel) {
+        payload.ollama_model = selectedModel;
+      }
       await apiRequest("/api/llm/settings", {
         method: "PATCH",
-        body: { provider_mode: "ollama", llm_enabled: true },
+        body: payload,
       });
       await apiRequest("/api/ui/settings", {
         method: "PATCH",

@@ -92,6 +92,18 @@
   background: var(--status-oneshot-bg);
 }
 
+.setup-model-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.setup-cmd-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
 .setup-cmd-box {
   display: flex;
   flex-direction: column;

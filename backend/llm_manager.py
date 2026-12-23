@@ -30,10 +30,12 @@ from backend.tools.registry import ToolRegistry
 
 _DEFAULT_KEEP_ALIVE_SEC = 180.0
 _PS_PROBE_TIMEOUT_SEC = 2.0
+_MODEL_LIST_TIMEOUT_SEC = 5.0
 _CHAT_TIMEOUT_SEC = 120.0
 _CONNECT_TIMEOUT_SEC = 5.0
 _MAX_ERROR_DETAIL_CHARS = 300
 _EXTERNAL_API_KEY_SECRET = "external_api_key"
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*$", re.IGNORECASE)
 _TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
@@ -358,8 +360,32 @@ def _build_system_prompt(settings: dict[str, Any]) -> str:
 
 
 def _is_local_host(base_url: str) -> bool:
-    host = (urlparse(base_url).hostname or "").lower()
-    return host in {"127.0.0.1", "localhost"}
+    """Return True when base_url targets a loopback, unspecified, or .local host."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    # Prefix '//' when scheme is omitted so urlparse extracts hostname/IPv6 brackets
+    # instead of treating '127.0.0.1:1234/v1' as a URL scheme.
+    parse_target = raw if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", raw) else f"//{raw}"
+    host = (urlparse(parse_target).hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    return host in _LOCAL_HOSTS or host.endswith(".local")
+
+
+def normalize_provider_base_url(raw_url: str, *, default_local_scheme: str = "http") -> str:
+    """Normalize a provider base URL without overriding an explicit http(s) scheme.
+
+    Local servers (LM Studio, llama.cpp, Jan, LocalAI, vLLM, Ollama) default to http://
+    when no scheme is supplied; remote cloud hosts default to https:// to avoid downgrade.
+    """
+    cleaned = (raw_url or "").strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if cleaned.lower().startswith(("http://", "https://")):
+        return cleaned
+    scheme = default_local_scheme if _is_local_host(cleaned) else "https"
+    return f"{scheme}://{cleaned}"
 
 
 def _truncate_detail(text: str, *, secret_to_redact: str = "") -> str:
@@ -598,7 +624,7 @@ class OllamaProvider(BaseLLMProvider):
         keep_alive: str = OLLAMA_DEFAULT_KEEP_ALIVE,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = normalize_provider_base_url(base_url)
         self.model = model
         self.keep_alive = keep_alive
         self._transport = transport
@@ -751,6 +777,41 @@ class OllamaProvider(BaseLLMProvider):
             for entry in models
         )
 
+    async def list_models(self) -> list[str]:
+        """Fetch installed Ollama model names from /api/tags (sorted, unique)."""
+        url = f"{self.base_url}/api/tags"
+        try:
+            async with self._client(timeout=_MODEL_LIST_TIMEOUT_SEC) as client:
+                resp = await client.get(url)
+        except httpx.RequestError as exc:
+            raise LLMUnavailableError(
+                f"Local Ollama service is unreachable at {self.base_url}: {exc}"
+            ) from exc
+
+        if resp.status_code >= 400:
+            detail = _truncate_detail(resp.text)
+            raise LLMUnavailableError(
+                f"Local Ollama returned HTTP {resp.status_code}: {detail}"
+            )
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise LLMUnavailableError(
+                f"Local Ollama returned invalid JSON from {url}"
+            ) from exc
+
+        entries = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return []
+        names: set[str] = set()
+        for entry in entries:
+            if isinstance(entry, dict):
+                name = str(entry.get("name") or entry.get("model") or "").strip()
+                if name:
+                    names.add(name)
+        return sorted(names)
+
 
 class OpenAICompatibleProvider(BaseLLMProvider):
     """Mode B provider targeting any OpenAI-compatible /chat/completions endpoint."""
@@ -758,16 +819,70 @@ class OpenAICompatibleProvider(BaseLLMProvider):
     def __init__(
         self,
         base_url: str,
-        api_key: str,
-        model: str,
+        api_key: str = "",
+        model: str = "",
         provider_label: str = "",
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
+        self.base_url = normalize_provider_base_url(base_url)
+        self.api_key = (api_key or "").strip()
         self.model = model
         self.provider_label = provider_label
         self._transport = transport
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        # Omit Authorization completely when api_key is empty so keyless local servers
+        # (LM Studio, llama.cpp, Jan, LocalAI, vLLM) do not reject a malformed Bearer header.
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    async def list_models(self) -> list[str]:
+        """Discover available model IDs via GET {base_url}/models (sorted, unique)."""
+        trust_env = not _is_local_host(self.base_url)
+        url = f"{self.base_url}/models"
+        try:
+            async with httpx.AsyncClient(
+                trust_env=trust_env,
+                timeout=_MODEL_LIST_TIMEOUT_SEC,
+                transport=self._transport,
+            ) as client:
+                resp = await client.get(url, headers=self._headers())
+        except httpx.RequestError as exc:
+            detail = _truncate_detail(str(exc), secret_to_redact=self.api_key)
+            raise LLMUnavailableError(
+                f"External LLM API is unreachable at {self.base_url}: {detail}"
+            ) from None
+
+        if resp.status_code >= 400:
+            detail = _truncate_detail(resp.text, secret_to_redact=self.api_key)
+            mapped_status = 502 if resp.status_code >= 500 else resp.status_code
+            raise LLMError(
+                f"External LLM API returned HTTP {resp.status_code}: {detail}",
+                status_code=mapped_status,
+                error_code="LLM_API_ERROR",
+            )
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise LLMUnavailableError(
+                f"External LLM API returned invalid JSON from {url}"
+            ) from exc
+
+        entries = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(entries, list):
+            return []
+        model_ids: set[str] = set()
+        for entry in entries:
+            if isinstance(entry, dict):
+                mid = str(entry.get("id") or entry.get("name") or "").strip()
+                if mid:
+                    model_ids.add(mid)
+            elif isinstance(entry, str) and entry.strip():
+                model_ids.add(entry.strip())
+        return sorted(model_ids)
 
     async def chat(
         self,
@@ -782,10 +897,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         trust_env = not _is_local_host(self.base_url)
         timeout = httpx.Timeout(_CHAT_TIMEOUT_SEC, connect=_CONNECT_TIMEOUT_SEC)
         url = f"{self.base_url}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = self._headers()
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -892,10 +1004,13 @@ class LLMManager:
         )
 
     def _build_external_provider(self, settings: dict[str, Any]) -> OpenAICompatibleProvider:
-        base_url = settings["external_base_url"].strip()
+        base_url = normalize_provider_base_url(settings["external_base_url"])
         model_name = settings["external_model_name"].strip()
-        api_key = self.secrets_store.get_secret(_EXTERNAL_API_KEY_SECRET) or ""
-        if not base_url or not model_name or not api_key:
+        is_local = _is_local_host(base_url)
+        api_key = (self.secrets_store.get_secret(_EXTERNAL_API_KEY_SECRET) or "").strip()
+        # Require an API key strictly for remote (non-local) OpenAI-compatible endpoints;
+        # local servers (LM Studio, llama.cpp, Jan, LocalAI, vLLM) run keyless by default.
+        if not base_url or not model_name or (not is_local and not api_key):
             raise LLMConfigError(
                 "External LLM configuration requires base_url, model_name, and an API key"
             )
@@ -906,6 +1021,56 @@ class LLMManager:
             provider_label=settings["external_provider_label"],
             transport=self._external_transport,
         )
+
+    async def list_available_models(
+        self,
+        *,
+        provider_mode: str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Discover models from saved settings or unsaved form overrides."""
+        settings = self.db.get_llm_settings()
+        mode = (provider_mode or settings["provider_mode"]).strip().lower()
+        if mode == "ollama":
+            raw_url = (
+                base_url
+                if base_url is not None and base_url.strip()
+                else settings["ollama_base_url"]
+            )
+            effective_url = normalize_provider_base_url(raw_url)
+            if not effective_url:
+                raise LLMConfigError("Ollama base_url is required to fetch models")
+            models = await OllamaProvider(
+                base_url=effective_url,
+                model="",
+                transport=self._ollama_transport,
+            ).list_models()
+            return {"provider_mode": mode, "base_url": effective_url, "models": models}
+
+        if mode == "external":
+            raw_url = (
+                base_url
+                if base_url is not None and base_url.strip()
+                else settings["external_base_url"]
+            )
+            effective_url = normalize_provider_base_url(raw_url)
+            if not effective_url:
+                raise LLMConfigError("External LLM base_url is required to fetch models")
+            effective_key = (
+                api_key.strip()
+                if api_key is not None and api_key.strip()
+                else (self.secrets_store.get_secret(_EXTERNAL_API_KEY_SECRET) or "")
+            )
+            models = await OpenAICompatibleProvider(
+                base_url=effective_url,
+                api_key=effective_key,
+                model="",
+                transport=self._external_transport,
+            ).list_models()
+            return {"provider_mode": mode, "base_url": effective_url, "models": models}
+
+        raise LLMConfigError(f"Unsupported provider_mode: {mode}")
 
     def _mark_ollama_active(self) -> None:
         self._ollama_active = True
@@ -955,6 +1120,7 @@ class LLMManager:
             "external_provider_label": settings["external_provider_label"],
             "external_base_url": settings["external_base_url"],
             "external_model_name": settings["external_model_name"],
+            "external_is_local": _is_local_host(settings["external_base_url"]),
             "has_api_key": has_api_key,
             "masked_api_key": masked_api_key,
             "allowed_roots": settings["allowed_roots"],

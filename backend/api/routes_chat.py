@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -42,6 +42,12 @@ class LLMSettingsUpdate(BaseModel):
     # Secret fields handled strictly via SecretsStore, never passed to SQLite
     external_api_key: str | None = None
     clear_api_key: bool = False
+
+
+class LLMModelsProbeRequest(BaseModel):
+    provider_mode: Literal["ollama", "external"] | None = None
+    base_url: str | None = None
+    external_api_key: str | None = None
 
 
 class ChatSendRequest(BaseModel):
@@ -125,6 +131,22 @@ async def update_llm_settings(
         await llm_manager.set_enabled(False)
 
     return await llm_manager.get_status()
+
+
+@router.post("/api/llm/models", response_model=None)
+async def list_llm_models(
+    payload: LLMModelsProbeRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    llm_manager = _get_llm_manager(request)
+    try:
+        return await llm_manager.list_available_models(
+            provider_mode=payload.provider_mode,
+            base_url=payload.base_url,
+            api_key=payload.external_api_key,
+        )
+    except LLMError as exc:
+        return _llm_error_response(exc)
 
 
 @router.get("/api/chat/messages")

@@ -408,8 +408,8 @@
         <div class="field">
           <label for="settings-provider-mode">Provider Mode</label>
           <select id="settings-provider-mode" class="input">
-            <option value="ollama">Mode A — Local Ollama (RAM-Aware)</option>
-            <option value="external">Mode B — External OpenAI-Compatible API</option>
+            <option value="ollama">Mode A — Ollama Native API (Auto-Idle &amp; Auto-Wake)</option>
+            <option value="external">Mode B — OpenAI-Compatible API (Local Servers &amp; Cloud)</option>
           </select>
         </div>
 
@@ -421,7 +421,11 @@
           <div class="field-row">
             <div class="field">
               <label for="settings-ollama-model">Model</label>
-              <input type="text" id="settings-ollama-model" class="input mono" placeholder="desknit-worker">
+              <div class="input-group input-group-attached">
+                <input type="text" id="settings-ollama-model" class="input mono" list="ollama-models-datalist" placeholder="desknit-worker">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-ollama-fetch-models">Fetch</button>
+              </div>
+              <datalist id="ollama-models-datalist"></datalist>
             </div>
             <div class="field">
               <label for="settings-ollama-keepalive">Keep Alive</label>
@@ -446,16 +450,35 @@
 
         <div id="settings-external-fields" class="settings-panel hidden">
           <div class="field">
+            <label for="settings-ext-preset">Quick Preset</label>
+            <select id="settings-ext-preset" class="input">
+              <option value="">Custom OpenAI-Compatible Endpoint</option>
+              <option value="lmstudio">LM Studio (Local)</option>
+              <option value="llamacpp">llama.cpp server (Local)</option>
+              <option value="jan">Jan (Local)</option>
+              <option value="localai">LocalAI (Local)</option>
+              <option value="vllm">vLLM (Local)</option>
+              <option value="openrouter">OpenRouter (Cloud)</option>
+              <option value="openai">OpenAI (Cloud)</option>
+              <option value="groq">Groq (Cloud)</option>
+              <option value="nvidia">NVIDIA Build (Cloud)</option>
+            </select>
+          </div>
+          <div class="field">
             <label for="settings-ext-label">Provider Label</label>
-            <input type="text" id="settings-ext-label" class="input" placeholder="OpenRouter / NVIDIA / OpenAI">
+            <input type="text" id="settings-ext-label" class="input" placeholder="LM Studio / llama.cpp / OpenRouter / OpenAI">
           </div>
           <div class="field">
             <label for="settings-ext-url">Base URL</label>
-            <input type="text" id="settings-ext-url" class="input mono" placeholder="openrouter.ai/api/v1">
+            <input type="text" id="settings-ext-url" class="input mono" placeholder="http://127.0.0.1:1234/v1 or https://openrouter.ai/api/v1">
           </div>
           <div class="field">
             <label for="settings-ext-model">Model Name</label>
-            <input type="text" id="settings-ext-model" class="input mono" placeholder="openai/gpt-4o-mini">
+            <div class="input-group input-group-attached">
+              <input type="text" id="settings-ext-model" class="input mono" list="ext-models-datalist" placeholder="openai/gpt-4o-mini or local model ID">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-ext-fetch-models">Fetch</button>
+            </div>
+            <datalist id="ext-models-datalist"></datalist>
           </div>
           <div class="field">
             <label for="settings-ext-key">API Key</label>
@@ -887,27 +910,32 @@
         <div class="setup-cards-grid">
           <div class="setup-card">
             <div class="setup-card-head">
-              <h3 class="setup-card-title">Use Local Ollama</h3>
+              <h3 class="setup-card-title">Local Ollama</h3>
               <span class="setup-status-pill" id="setup-ollama-status">Checking…</span>
             </div>
-            <p class="setup-card-desc">Run locally with zero API fees and RAM-aware auto-unload.</p>
+            <p class="setup-card-desc">Run any local model size (2B micro to flagship) with Ollama Auto-Idle (0 MB VRAM when idle) &amp; Auto-Wake.</p>
+            <div class="setup-model-picker hidden" id="setup-ollama-model-wrap">
+              <label for="setup-ollama-model-select" class="setup-cmd-label">Installed model</label>
+              <select id="setup-ollama-model-select" class="input input-compact mono"></select>
+            </div>
             <div class="setup-cmd-box">
+              <span class="setup-cmd-label">Optional preset Modelfile:</span>
               <code class="mono setup-cmd-code" id="setup-ollama-cmd">ollama create desknit-worker -f ollama/Modelfile.desknit-worker</code>
               <button type="button" class="btn btn-sm btn-secondary" id="btn-setup-copy-ollama-cmd">Copy Command</button>
             </div>
             <div class="setup-card-actions">
-              <button type="button" class="btn btn-sm btn-primary" id="btn-setup-use-ollama">Use Ollama &amp; Continue</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-setup-use-ollama">Use Local Ollama</button>
             </div>
           </div>
 
           <div class="setup-card">
             <div class="setup-card-head">
-              <h3 class="setup-card-title">External OpenAI-Compatible API Key</h3>
+              <h3 class="setup-card-title">OpenAI-Compatible API</h3>
               <span class="setup-status-pill" id="setup-extkey-status">Not configured</span>
             </div>
-            <p class="setup-card-desc">Connect OpenRouter, NVIDIA, OpenAI, or any compatible endpoint. Keys stay in owner-only secrets.json.</p>
+            <p class="setup-card-desc">Connect local servers (LM Studio, llama.cpp, Jan, LocalAI, vLLM — no key needed) or cloud APIs (OpenRouter, OpenAI, Groq, NVIDIA). Cloud keys stay in owner-only secrets.json.</p>
             <div class="setup-card-actions">
-              <button type="button" class="btn btn-sm btn-secondary" id="btn-setup-configure-ext">Configure API Key</button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-setup-configure-ext">Configure Endpoint</button>
             </div>
           </div>
 

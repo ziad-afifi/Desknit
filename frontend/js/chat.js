@@ -9,6 +9,43 @@ const LLM_STATUS_POLL_MS = 10000;
 const DEFAULT_MAX_PINNED = 5;
 const NEAR_BOTTOM_THRESHOLD_PX = 80;
 const ACTION_MUTATING_TOOLS = new Set(["run_action", "stop_action"]);
+const LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "0.0.0.0"]);
+const EXTERNAL_PROVIDER_PRESETS = Object.freeze({
+  lmstudio: { label: "LM Studio", url: "http://127.0.0.1:1234/v1" },
+  llamacpp: { label: "llama.cpp", url: "http://127.0.0.1:8080/v1" },
+  jan: { label: "Jan", url: "http://127.0.0.1:1337/v1" },
+  localai: { label: "LocalAI", url: "http://127.0.0.1:8080/v1" },
+  vllm: { label: "vLLM", url: "http://127.0.0.1:8000/v1" },
+  openrouter: { label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
+  openai: { label: "OpenAI", url: "https://api.openai.com/v1" },
+  groq: { label: "Groq", url: "https://api.groq.com/openai/v1" },
+  nvidia: { label: "NVIDIA Build", url: "https://integrate.api.nvidia.com/v1" },
+});
+
+function isLocalHostUrl(rawUrl) {
+  const cleaned = String(rawUrl || "").trim();
+  if (!cleaned) return false;
+  // Prefix http:// when scheme is missing so the URL parser reads host/IPv6 accurately.
+  const parseTarget = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(cleaned)
+    ? cleaned
+    : `http://${cleaned}`;
+  try {
+    const parsed = new URL(parseTarget);
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+    return LOCAL_HOSTNAMES.has(host) || host.endsWith(".local");
+  } catch {
+    return false;
+  }
+}
+
+function findPresetByUrl(rawUrl) {
+  const target = String(rawUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+  if (!target) return "";
+  for (const [key, preset] of Object.entries(EXTERNAL_PROVIDER_PRESETS)) {
+    if (preset.url.toLowerCase() === target) return key;
+  }
+  return "";
+}
 
 function formatTimestamp(isoString) {
   if (!isoString) return "";
@@ -40,11 +77,12 @@ function stateCssSlug(stateValue) {
 
 function isExternalConfigIncomplete(status) {
   if (!status || status.provider_mode !== "external") return false;
-  return (
-    !String(status.external_base_url || "").trim() ||
-    !String(status.external_model_name || "").trim() ||
-    !status.has_api_key
-  );
+  const baseUrl = String(status.external_base_url || "").trim();
+  const modelName = String(status.external_model_name || "").trim();
+  if (!baseUrl || !modelName) return true;
+  // Local OpenAI-compatible servers (LM Studio, llama.cpp, Jan, LocalAI, vLLM) are keyless.
+  const isLocal = Boolean(status.external_is_local) || isLocalHostUrl(baseUrl);
+  return !isLocal && !status.has_api_key;
 }
 
 function parseRootsTextarea(text) {
@@ -241,13 +279,18 @@ export function createChatController({
     externalFields: document.getElementById("settings-external-fields"),
     ollamaUrl: document.getElementById("settings-ollama-url"),
     ollamaModel: document.getElementById("settings-ollama-model"),
+    ollamaModelsDatalist: document.getElementById("ollama-models-datalist"),
+    btnOllamaFetchModels: document.getElementById("btn-ollama-fetch-models"),
     ollamaKeepAlive: document.getElementById("settings-ollama-keepalive"),
     ollamaNumCtx: document.getElementById("settings-ollama-numctx"),
     ollamaTemp: document.getElementById("settings-ollama-temp"),
     settingsAutoWake: document.getElementById("settings-autowake"),
+    extPreset: document.getElementById("settings-ext-preset"),
     extLabel: document.getElementById("settings-ext-label"),
     extUrl: document.getElementById("settings-ext-url"),
     extModel: document.getElementById("settings-ext-model"),
+    extModelsDatalist: document.getElementById("ext-models-datalist"),
+    btnExtFetchModels: document.getElementById("btn-ext-fetch-models"),
     extKey: document.getElementById("settings-ext-key"),
     extKeyStatus: document.getElementById("settings-ext-key-status"),
     btnClearApiKey: document.getElementById("btn-clear-api-key"),
@@ -308,7 +351,7 @@ export function createChatController({
 
     if (isExternalConfigIncomplete(status)) {
       el.statusBannerText.textContent =
-        "Configure External API URL, model, and API key in Settings.";
+        "Configure OpenAI-compatible Base URL, model, and API key (cloud only) in Settings.";
       el.btnBannerSettings.classList.remove("hidden");
       el.statusBanner.classList.remove("hidden");
       return;
@@ -879,8 +922,61 @@ export function createChatController({
     if (status?.has_api_key) {
       const masked = status.masked_api_key || "saved";
       el.extKeyStatus.textContent = `Saved: ${masked} (leave blank to keep)`;
+    } else if (isLocalHostUrl(el.extUrl.value)) {
+      el.extKeyStatus.textContent =
+        "Optional for local OpenAI-compatible servers (LM Studio, llama.cpp, Jan, LocalAI, vLLM).";
     } else {
       el.extKeyStatus.textContent = "No API key saved";
+    }
+  }
+
+  function populateDatalist(datalistEl, models) {
+    if (!datalistEl) return;
+    const options = models.map((modelId) => {
+      const opt = document.createElement("option");
+      opt.value = modelId;
+      return opt;
+    });
+    datalistEl.replaceChildren(...options);
+  }
+
+  async function handleFetchModels(mode) {
+    const isOllama = mode === "ollama";
+    const btn = isOllama ? el.btnOllamaFetchModels : el.btnExtFetchModels;
+    const urlInput = isOllama ? el.ollamaUrl : el.extUrl;
+    const modelInput = isOllama ? el.ollamaModel : el.extModel;
+    const datalistEl = isOllama ? el.ollamaModelsDatalist : el.extModelsDatalist;
+    const baseUrl = urlInput ? urlInput.value.trim() : "";
+
+    const body = { provider_mode: mode };
+    if (baseUrl) body.base_url = baseUrl;
+    if (!isOllama && el.extKey && el.extKey.value.trim()) {
+      body.external_api_key = el.extKey.value.trim();
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "…";
+    }
+    try {
+      const data = await apiRequest("/api/llm/models", { method: "POST", body });
+      const models = Array.isArray(data?.models) ? data.models : [];
+      populateDatalist(datalistEl, models);
+      if (models.length === 0) {
+        showToast("No models reported by server", "info");
+        return;
+      }
+      if (modelInput && !modelInput.value.trim()) {
+        modelInput.value = models[0];
+      }
+      showToast(`Found ${models.length} model(s)`, "success");
+    } catch (err) {
+      showToast(`Failed to fetch models: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Fetch";
+      }
     }
   }
 
@@ -902,6 +998,9 @@ export function createChatController({
     el.extLabel.value = status.external_provider_label || "";
     el.extUrl.value = status.external_base_url || "";
     el.extModel.value = status.external_model_name || "";
+    if (el.extPreset) {
+      el.extPreset.value = findPresetByUrl(status.external_base_url);
+    }
     // Never pre-populate raw secrets into the DOM.
     el.extKey.value = "";
     updateApiKeyHint();
@@ -999,6 +1098,31 @@ export function createChatController({
     });
 
     el.providerMode.addEventListener("change", syncSettingsModePanels);
+    if (el.extPreset) {
+      el.extPreset.addEventListener("change", () => {
+        const preset = EXTERNAL_PROVIDER_PRESETS[el.extPreset.value];
+        if (!preset) return;
+        el.extLabel.value = preset.label;
+        el.extUrl.value = preset.url;
+        updateApiKeyHint();
+      });
+    }
+    el.extUrl.addEventListener("input", () => {
+      if (el.extPreset) {
+        el.extPreset.value = findPresetByUrl(el.extUrl.value);
+      }
+      updateApiKeyHint();
+    });
+    if (el.btnOllamaFetchModels) {
+      el.btnOllamaFetchModels.addEventListener("click", () => {
+        void handleFetchModels("ollama");
+      });
+    }
+    if (el.btnExtFetchModels) {
+      el.btnExtFetchModels.addEventListener("click", () => {
+        void handleFetchModels("external");
+      });
+    }
     el.btnClearApiKey.addEventListener("click", () => {
       state.clearKeyPending = true;
       el.extKey.value = "";
