@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import platform
 import re
@@ -994,6 +995,7 @@ class LLMManager:
         self._ollama_active: bool = False
         self._last_activity_mono: float | None = None
         self._last_activity_iso: str | None = None
+        self._active_ui_chat_tasks: set[asyncio.Task[Any]] = set()
 
     def _build_ollama_provider(self, settings: dict[str, Any]) -> OllamaProvider:
         return OllamaProvider(
@@ -1392,6 +1394,29 @@ class LLMManager:
             "tool_traces": traces,
             "llm_status": await self.get_status(),
         }
+
+    async def run_cancellable_chat(
+        self,
+        message: str,
+        *,
+        caller: str = "ui",
+    ) -> dict[str, Any]:
+        """Run a chat turn inside a tracked task so active generation can be cancelled."""
+        task = asyncio.create_task(self.chat(message, caller=caller))
+        self._active_ui_chat_tasks.add(task)
+        try:
+            return await task
+        finally:
+            self._active_ui_chat_tasks.discard(task)
+
+    def cancel_active_chats(self) -> int:
+        """Cancel all in-flight tracked chat tasks and return the count cancelled."""
+        cancelled = 0
+        for task in list(self._active_ui_chat_tasks):
+            if not task.done():
+                task.cancel()
+                cancelled += 1
+        return cancelled
 
     async def complete(
         self,

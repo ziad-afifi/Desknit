@@ -281,6 +281,9 @@ async function apiRequest(path, options = {}) {
     // Prevent WebKitGTK/PyWebView from serving stale cached GET responses for dynamic API routes.
     cache: "no-store",
   };
+  if (options.signal) {
+    init.signal = options.signal;
+  }
   if (options.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);

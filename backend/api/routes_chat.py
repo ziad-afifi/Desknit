@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -168,7 +169,12 @@ async def send_chat_message(
     db = _get_db(request)
     llm_manager = _get_llm_manager(request)
     try:
-        result = await llm_manager.chat(payload.message, caller="ui")
+        result = await llm_manager.run_cancellable_chat(payload.message, caller="ui")
+    except asyncio.CancelledError:
+        return JSONResponse(
+            status_code=499,
+            content={"detail": "Generation cancelled", "cancelled": True},
+        )
     except LLMError as exc:
         return _llm_error_response(exc)
     except ValueError as exc:
@@ -194,6 +200,13 @@ async def send_chat_message(
         "pinned_count": db.get_pinned_count(),
         "max_pinned": MAX_PINNED_MESSAGES,
     }
+
+
+@router.post("/api/chat/cancel")
+async def cancel_chat_generation(request: Request) -> dict[str, Any]:
+    llm_manager = _get_llm_manager(request)
+    cancelled = llm_manager.cancel_active_chats()
+    return {"ok": True, "cancelled": cancelled}
 
 
 @router.post("/api/chat/messages/{message_id}/pin")

@@ -6,8 +6,8 @@
 
   var PREVIEW_MODES = {
     lite: {
-      src: "./assets/preview-lite.png",
-      fallback: "./assets/preview-lite.svg",
+      src: "./assets/preview-lite.svg",
+      fallback: null,
       alt: "Desknit Lite UI showing grouped action sections, live logs, and approval gate",
       caption: "Lite UI (Default): ~70 MB backend (~150 MB total native window, no Electron) with zero extra theme assets."
     },

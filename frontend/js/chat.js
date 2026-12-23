@@ -240,6 +240,8 @@ export function createChatController({
     pinnedOnly: false,
     drawerOpen: false,
     sending: false,
+    sendAbortController: null,
+    stopRequested: false,
     waking: false,
     messagesLoaded: false,
     clearKeyPending: false,
@@ -838,6 +840,33 @@ export function createChatController({
     }
   }
 
+  function setSendButtonMode(sending) {
+    if (!el.btnSend) return;
+    if (sending) {
+      el.btnSend.disabled = false;
+      el.btnSend.type = "button";
+      el.btnSend.className = "btn btn-danger-subtle";
+      el.btnSend.textContent = "Stop";
+      el.btnSend.setAttribute("aria-label", "Stop generation");
+      return;
+    }
+    el.btnSend.disabled = false;
+    el.btnSend.type = "submit";
+    el.btnSend.className = "btn btn-primary";
+    el.btnSend.textContent = "Send";
+    el.btnSend.setAttribute("aria-label", "Send message");
+  }
+
+  function handleStopGeneration() {
+    if (!state.sending) return;
+    state.stopRequested = true;
+    // Disable briefly so rapid double-clicks do not stack cancel requests.
+    el.btnSend.disabled = true;
+    el.btnSend.textContent = "Stopping…";
+    state.sendAbortController?.abort();
+    apiRequest("/api/chat/cancel", { method: "POST" }).catch(() => {});
+  }
+
   async function handleSendMessage(event) {
     event.preventDefault();
     if (state.sending) return;
@@ -845,15 +874,19 @@ export function createChatController({
     const text = el.input.value.trim();
     if (!text) return;
 
+    const abortController = new AbortController();
+    state.sendAbortController = abortController;
+    state.stopRequested = false;
     state.sending = true;
     el.input.disabled = true;
-    el.btnSend.disabled = true;
+    setSendButtonMode(true);
     el.thinking.classList.remove("hidden");
 
     try {
       const result = await apiRequest("/api/chat/send", {
         method: "POST",
         body: { message: text },
+        signal: abortController.signal,
       });
       el.input.value = "";
 
@@ -878,12 +911,18 @@ export function createChatController({
         await onActionsChanged();
       }
     } catch (err) {
-      showToast(err.message, "error");
-      await refreshStatus({ silent: true });
+      if (state.stopRequested || err?.name === "AbortError" || err?.status === 499) {
+        showToast("Generation stopped", "info");
+      } else {
+        showToast(err.message, "error");
+        await refreshStatus({ silent: true });
+      }
     } finally {
       state.sending = false;
+      state.sendAbortController = null;
+      state.stopRequested = false;
       el.input.disabled = false;
-      el.btnSend.disabled = false;
+      setSendButtonMode(false);
       el.thinking.classList.add("hidden");
       if (state.drawerOpen) el.input.focus();
     }
@@ -1090,6 +1129,12 @@ export function createChatController({
     el.btnClear.addEventListener("click", handleClearChat);
 
     el.form.addEventListener("submit", handleSendMessage);
+    el.btnSend.addEventListener("click", (event) => {
+      if (state.sending) {
+        event.preventDefault();
+        handleStopGeneration();
+      }
+    });
     el.input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
