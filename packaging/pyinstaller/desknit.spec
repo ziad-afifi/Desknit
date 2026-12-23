@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 # Resolve repo root from SPECPATH so builds work regardless of the caller's cwd.
 REPO_ROOT = Path(SPECPATH).resolve().parents[1]
@@ -26,9 +27,32 @@ HIDDEN_IMPORTS = [
     "mcp.server.mcpserver",
     "qrcode.image.svg",
     "webview",
+    "webview.platforms",
     "yaml",
     "psutil",
 ]
+
+# PyWebView loads platform backends dynamically; bundle only the Python bindings on each OS.
+if sys.platform.startswith("linux"):
+    HIDDEN_IMPORTS += [
+        "webview.platforms.gtk",
+        "gi",
+        "gi._gi",
+        "gi._gi_cairo",
+        "gi.repository.Gtk",
+        "gi.repository.Gdk",
+        "gi.repository.GLib",
+        "gi.repository.GObject",
+        "gi.repository.WebKit2",
+        "cairo",
+    ]
+elif sys.platform == "win32":
+    HIDDEN_IMPORTS += [
+        "webview.platforms.edgechromium",
+        "webview.platforms.winforms",
+        "clr",
+        "pythonnet",
+    ]
 
 a = Analysis(
     [ENTRYPOINT],
@@ -42,6 +66,68 @@ a = Analysis(
     excludes=[],
     noarchive=False,
 )
+
+# On Linux, exclude host GTK/WebKit/GLib/X11/Wayland shared libs and GI typelibs from the
+# bundle so the installed .deb uses the host OS libraries declared in Depends:. Bundling
+# Ubuntu 24.04's copies bloats the .deb by ~150 MB and causes WebKitWebProcess ABI mismatches
+# on newer releases such as Ubuntu 26.04. Python extension modules (_gi*.so, _cairo*.so,
+# libpython*.so) are preserved because these prefixes only match Linux SONAME libraries.
+if sys.platform.startswith("linux"):
+    _LINUX_HOST_LIB_PREFIXES = (
+        "libgtk-",
+        "libgdk-",
+        "libgdk_pixbuf",
+        "libwebkit2gtk",
+        "libjavascriptcoregtk",
+        "libglib-",
+        "libgobject-",
+        "libgio-",
+        "libgmodule-",
+        "libgthread-",
+        "libgirepository-",
+        "libcairo",
+        "libpango",
+        "libharfbuzz",
+        "libfontconfig",
+        "libfreetype",
+        "libpixman",
+        "libatk",
+        "libepoxy",
+        "libwayland",
+        "libX11",
+        "libXext",
+        "libXrender",
+        "libxcb",
+        "libxkb",
+        "libsoup",
+        "libnghttp2",
+        "libgst",
+        "libdrm",
+        "libgbm",
+        "libEGL",
+        "libGL",
+        "libstdc++",
+        "libgcc_s",
+        "libffi",
+    )
+    _LINUX_HOST_DATA_PREFIXES = (
+        "gi_typelibs/",
+        "share/glib-2.0/",
+        "share/gtk-3.0/",
+        "share/icons/",
+        "share/themes/",
+        "share/mime/",
+    )
+    a.binaries = [
+        entry
+        for entry in a.binaries
+        if not Path(entry[0]).name.startswith(_LINUX_HOST_LIB_PREFIXES)
+    ]
+    a.datas = [
+        entry
+        for entry in a.datas
+        if not entry[0].replace("\\", "/").startswith(_LINUX_HOST_DATA_PREFIXES)
+    ]
 
 pyz = PYZ(a.pure)
 

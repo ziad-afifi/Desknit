@@ -43,20 +43,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            python3-venv \
             python3-gi \
+            python3-gi-cairo \
+            libgirepository-1.0-1 \
             gir1.2-gtk-3.0 \
             gir1.2-webkit2-4.1
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install package and PyInstaller
-        run: python -m pip install --upgrade pip && pip install . pyinstaller
+      - name: Create system-site-packages build venv and install PyInstaller
+        run: |
+          /usr/bin/python3 -m venv --system-site-packages .build-venv
+          .build-venv/bin/python -m pip install --upgrade pip
+          .build-venv/bin/pip install . pyinstaller
+          .build-venv/bin/python -c 'import gi, cairo, webview.platforms.gtk'
 
       - name: Build PyInstaller --onedir bundle
-        run: pyinstaller --noconfirm --clean packaging/pyinstaller/desknit.spec
+        run: .build-venv/bin/pyinstaller --noconfirm --clean packaging/pyinstaller/desknit.spec
+
+      - name: Verify Ubuntu PyInstaller bundle
+        shell: bash
+        run: |
+          test -d dist/desknit/_internal/gi
+          compgen -G "dist/desknit/_internal/gi/_gi*.so" > /dev/null
+          if find dist/desknit/_internal -maxdepth 2 \( -name 'libwebkit2gtk*.so*' -o -name 'libgtk-3*.so*' \) | grep -q .; then
+            echo "ERROR: Host WebKit/GTK shared libraries must not be bundled in _internal/" >&2
+            exit 1
+          fi
+          dist/desknit/desknit --help
 
       - name: Resolve release version
         id: version
@@ -100,6 +113,19 @@ jobs:
 
       - name: Build PyInstaller --onedir bundle
         run: pyinstaller --noconfirm --clean packaging/pyinstaller/desknit.spec
+
+      - name: Verify Windows PyInstaller bundle
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist\desknit\desknit.exe)) {
+            throw "Expected dist\desknit\desknit.exe to exist"
+          }
+          if (-not (Test-Path dist\desknit\_internal\frontend\index.html)) {
+            throw "Expected bundled frontend assets in dist\desknit\_internal\frontend"
+          }
+          if (-not (Test-Path dist\desknit\_internal\webview)) {
+            throw "Expected bundled pywebview package in dist\desknit\_internal\webview"
+          }
 
       - name: Resolve release version
         id: version

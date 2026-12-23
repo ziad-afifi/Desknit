@@ -327,14 +327,29 @@ def _wait_for_health(
     raise RuntimeError(f"Timed out waiting for Desknit backend at {url}")
 
 
+_LINUX_GI_TYPELIB_DIRS = (
+    "/usr/lib/x86_64-linux-gnu/girepository-1.0",
+    "/usr/lib/aarch64-linux-gnu/girepository-1.0",
+    "/usr/lib/girepository-1.0",
+)
+
+
 def _configure_linux_webview_env() -> None:
-    """Disable WebKitGTK DMA-BUF rendering on Linux unless explicitly overridden."""
+    """Configure WebKitGTK env vars and system GI typelib paths on Linux."""
     if sys.platform.startswith("linux"):
         # Prevents blank WebKitGTK windows on Wayland + NVIDIA hybrid GPUs and avoids
         # unnecessary VRAM usage, while letting users override via env.
         os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
         # Stops GTK3 overlay scrollbars from painting in a compositor layer above open modals.
         os.environ.setdefault("GTK_OVERLAY_SCROLLING", "0")
+        # Ensure host typelib dirs are present so PyInstaller's pyi_rth_gi hook cannot
+        # mask the system Gtk-3.0.typelib / WebKit2-4.1.typelib files.
+        existing = [p for p in os.environ.get("GI_TYPELIB_PATH", "").split(os.pathsep) if p]
+        for typelib_dir in _LINUX_GI_TYPELIB_DIRS:
+            if os.path.isdir(typelib_dir) and typelib_dir not in existing:
+                existing.append(typelib_dir)
+        if existing:
+            os.environ["GI_TYPELIB_PATH"] = os.pathsep.join(existing)
 
 
 def _launch_browser_fallback(url: str) -> bool:

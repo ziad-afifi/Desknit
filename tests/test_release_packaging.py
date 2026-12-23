@@ -50,6 +50,14 @@ def test_release_workflow_structure_and_assets() -> None:
     ):
         assert expected_asset in raw_text
 
+    ubuntu_steps = " ".join(step.get("run", "") for step in jobs["build-ubuntu"]["steps"])
+    assert "--system-site-packages" in ubuntu_steps
+    assert "dist/desknit/_internal/gi" in ubuntu_steps
+    assert all(
+        step.get("uses") != "actions/setup-python@v5"
+        for step in jobs["build-ubuntu"]["steps"]
+    )
+
 
 def test_pyinstaller_spec_valid_onedir_and_bundles_frontend() -> None:
     """PyInstaller spec compiles cleanly as Python, uses COLLECT (--onedir), and bundles assets."""
@@ -63,6 +71,10 @@ def test_pyinstaller_spec_valid_onedir_and_bundles_frontend() -> None:
     assert "desknit.svg" in source
     assert "backend" in source and "main.py" in source
     assert "SPECPATH" in source
+    assert "webview.platforms.gtk" in source
+    assert "gi.repository.WebKit2" in source
+    assert "webview.platforms.edgechromium" in source
+    assert "libwebkit2gtk" in source
 
 
 def test_ubuntu_build_deb_script_checks() -> None:
@@ -91,6 +103,8 @@ def test_ubuntu_build_deb_script_checks() -> None:
     assert "--out" in help_run.stdout
 
     content = DEB_SCRIPT_PATH.read_text(encoding="utf-8")
+    assert "libgirepository-1.0-1" in content
+    assert "python3-gi-cairo" in content
     assert "gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0" in content
     assert "desknit-ubuntu-amd64.deb" in content
     assert "dpkg-deb --build --root-owner-group" in content

@@ -135,7 +135,7 @@ Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: Desknit Contributors <https://github.com/ziad-afifi/Desknit>
-Depends: python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0
+Depends: python3-gi, python3-gi-cairo, libgirepository-1.0-1, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0
 Description: Lightweight local control center, ops worker, and agent channel
 EOF
 
