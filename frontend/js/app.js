@@ -21,6 +21,9 @@ const TELEMETRY_INTERVAL_MS = 2000;
 const STATUS_RECONNECT_BASE_MS = 1000;
 const STATUS_RECONNECT_MAX_MS = 8000;
 const TOAST_DURATION_MS = 4000;
+const THEME_STORAGE_KEY = "desknit-theme";
+const QUIET_STATUS_STATES = new Set(["STOPPED", "SUCCESS"]);
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 const state = {
   sections: [],
@@ -34,6 +37,7 @@ const state = {
   actionMode: "single",
   chainSteps: [],
   editingActionId: null,
+  openMenuEl: null,
 };
 
 const el = {};
@@ -52,10 +56,13 @@ function cacheElements() {
   el.telemetryTemp = document.getElementById("telemetry-temp");
   el.btnNewSection = document.getElementById("btn-new-section");
   el.btnImportRepo = document.getElementById("btn-import-repo");
+  el.btnThemeToggle = document.getElementById("btn-theme-toggle");
   el.btnReplayTour = document.getElementById("btn-replay-tour");
+  el.sectionsTotalCount = document.getElementById("sections-total-count");
   el.sectionsContainer = document.getElementById("sections-container");
 
   el.logTabs = document.getElementById("log-tabs");
+  el.logActionDot = document.getElementById("log-action-dot");
   el.logActionName = document.getElementById("log-action-name");
   el.logActionStatus = document.getElementById("log-action-status");
   el.logFilter = document.getElementById("log-filter");
@@ -116,6 +123,141 @@ function cacheElements() {
   el.btnConfirmDelete = document.getElementById("btn-confirm-delete");
 
   el.toastContainer = document.getElementById("toast-container");
+}
+
+function getStoredTheme() {
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+function buildThemeIcon(theme) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  if (theme === "light") {
+    // Moon icon when in light mode so clicking switches back to dark.
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z");
+    svg.appendChild(path);
+  } else {
+    // Sun icon when in dark mode so clicking switches to light.
+    const circle = document.createElementNS(SVG_NS, "circle");
+    circle.setAttribute("cx", "12");
+    circle.setAttribute("cy", "12");
+    circle.setAttribute("r", "4");
+    svg.appendChild(circle);
+    const rays = document.createElementNS(SVG_NS, "path");
+    rays.setAttribute(
+      "d",
+      "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
+    );
+    svg.appendChild(rays);
+  }
+  return svg;
+}
+
+function applyTheme(theme) {
+  const normalized = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = normalized;
+  if (el.btnThemeToggle) {
+    el.btnThemeToggle.replaceChildren(buildThemeIcon(normalized));
+    const nextLabel = normalized === "light" ? "Switch to Dark theme" : "Switch to Light theme";
+    el.btnThemeToggle.title = nextLabel;
+    el.btnThemeToggle.setAttribute("aria-label", nextLabel);
+  }
+}
+
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, next);
+  } catch {
+    // Ignore storage errors inside restricted contexts.
+  }
+  applyTheme(next);
+}
+
+function closeOpenOverflowMenu() {
+  if (!state.openMenuEl) return;
+  state.openMenuEl.classList.add("hidden");
+  const trigger = state.openMenuEl.previousElementSibling;
+  if (trigger) {
+    trigger.setAttribute("aria-expanded", "false");
+  }
+  state.openMenuEl = null;
+}
+
+function formatMiddleTruncatedPath(rawPath, maxLen = 44) {
+  const text = String(rawPath ?? "").trim();
+  if (text.length <= maxLen) return text;
+  const segments = text.split(/[\\/]/).filter(Boolean);
+  if (segments.length <= 2) {
+    const keepStart = Math.max(8, Math.floor((maxLen - 1) * 0.55));
+    const keepEnd = Math.max(8, maxLen - 1 - keepStart);
+    return `${text.slice(0, keepStart)}…${text.slice(-keepEnd)}`;
+  }
+  const sep = text.includes("\\") ? "\\" : "/";
+  const rootPrefix = text.startsWith("/") ? "/" : "";
+  const tail = segments[segments.length - 1];
+  const firstTwo = `${rootPrefix}${segments[0]}${sep}${segments[1]}`;
+  const candidate = `${firstTwo}${sep}…${sep}${tail}`;
+  if (candidate.length <= maxLen) return candidate;
+  const shortHead = `${rootPrefix}${segments[0]}`;
+  return `${shortHead}${sep}…${sep}${tail}`;
+}
+
+function populateCommandPreview(cmdEl, displayCmd) {
+  const raw = String(displayCmd ?? "").trim();
+  cmdEl.replaceChildren();
+  if (!raw) return;
+
+  // Match absolute venv python boilerplate and shorten it visually while keeping raw command in tooltip.
+  const absVenvMatch = raw.match(
+    /^["']?[^\s"']*?(\.venv[\\/]+bin[\\/]+python(?:3)?|\.venv[\\/]+Scripts[\\/]+python\.exe)["']?(\s+-u)?(\s+-[cm])?\s*(.*)$/
+  );
+  if (absVenvMatch) {
+    const prefix = `${absVenvMatch[1]}${absVenvMatch[2] || ""}${absVenvMatch[3] || ""} `;
+    const payload = absVenvMatch[4] || "";
+    const prefixSpan = document.createElement("span");
+    prefixSpan.className = "cmd-prefix";
+    prefixSpan.textContent = prefix;
+    const payloadSpan = document.createElement("span");
+    payloadSpan.className = "cmd-payload";
+    payloadSpan.textContent = payload;
+    cmdEl.appendChild(prefixSpan);
+    cmdEl.appendChild(payloadSpan);
+    return;
+  }
+
+  // Dim common runner prefixes so the meaningful target/script stands out immediately.
+  const runnerMatch = raw.match(/^(npm run|pnpm run|yarn|python3? -m|docker compose|uvicorn|pytest)\s+(.*)$/);
+  if (runnerMatch) {
+    const prefixSpan = document.createElement("span");
+    prefixSpan.className = "cmd-prefix";
+    prefixSpan.textContent = `${runnerMatch[1]} `;
+    const payloadSpan = document.createElement("span");
+    payloadSpan.className = "cmd-payload";
+    payloadSpan.textContent = runnerMatch[2];
+    cmdEl.appendChild(prefixSpan);
+    cmdEl.appendChild(payloadSpan);
+    return;
+  }
+
+  const payloadSpan = document.createElement("span");
+  payloadSpan.className = "cmd-payload";
+  payloadSpan.textContent = raw;
+  cmdEl.appendChild(payloadSpan);
 }
 
 function hasNativeFolderPicker() {
@@ -403,7 +545,13 @@ function createStatusPill(statusText, runtime = null) {
 
 function updateStatusPillElement(pillEl, statusText, runtime = null) {
   const isExternal = statusText === "EXTERNAL_RUNNING";
-  pillEl.className = isExternal ? "status-pill status-external_running" : `status-pill status-${statusText}`;
+  const hidePill = QUIET_STATUS_STATES.has(statusText);
+  pillEl.className = isExternal
+    ? "status-pill status-external_running"
+    : `status-pill status-${statusText}`;
+  if (hidePill) {
+    pillEl.classList.add("hidden");
+  }
   pillEl.title = isExternal ? formatExternalTooltip(runtime) : "";
   const dot = pillEl.querySelector(".status-dot");
   if (dot) dot.className = isExternal ? "status-dot dot-external_running" : `status-dot dot-${statusText}`;
@@ -411,8 +559,13 @@ function updateStatusPillElement(pillEl, statusText, runtime = null) {
   if (textSpan) textSpan.textContent = isExternal ? formatExternalStatusLabel(runtime) : statusText;
 }
 
+function statusDotClassName(statusText) {
+  return statusText === "EXTERNAL_RUNNING" ? "status-dot dot-external_running" : `status-dot dot-${statusText}`;
+}
+
 function renderActionRow(action) {
-  const runtimeState = getRuntimeState(action.id);
+  const runtime = state.runtimes.get(action.id) || null;
+  const runtimeState = runtime?.state || "STOPPED";
   const active = ACTIVE_STATES.has(runtimeState);
 
   const row = document.createElement("div");
@@ -429,13 +582,20 @@ function renderActionRow(action) {
   const top = document.createElement("div");
   top.className = "action-top";
 
+  const statusDot = document.createElement("span");
+  statusDot.className = statusDotClassName(runtimeState);
+  statusDot.dataset.role = "status-dot";
+  statusDot.setAttribute("aria-hidden", "true");
+  statusDot.title = runtimeState === "EXTERNAL_RUNNING" ? formatExternalTooltip(runtime) : runtimeState;
+  top.appendChild(statusDot);
+
   const nameEl = document.createElement("span");
   nameEl.className = "action-name";
   nameEl.textContent = action.name;
   top.appendChild(nameEl);
 
   const catBadge = document.createElement("span");
-  catBadge.className = `badge badge-cat-${action.category}`;
+  catBadge.className = `badge badge-cat badge-cat-${action.category}`;
   catBadge.textContent = action.category;
   top.appendChild(catBadge);
 
@@ -459,31 +619,23 @@ function renderActionRow(action) {
   const cmdEl = document.createElement("div");
   cmdEl.className = "action-cmd";
   const displayCmd = hasChainSteps ? formatChainPreview(action.steps, action.start_cmd) : action.start_cmd;
-  cmdEl.textContent = displayCmd;
+  populateCommandPreview(cmdEl, displayCmd);
   cmdEl.title = `${displayCmd}\ncwd: ${action.cwd}`;
   body.appendChild(cmdEl);
 
   const controls = document.createElement("div");
   controls.className = "action-controls";
 
-  const statusPill = createStatusPill(runtimeState, state.runtimes.get(action.id) || null);
+  const statusPill = createStatusPill(runtimeState, runtime);
   statusPill.dataset.role = "status-pill";
+  if (QUIET_STATUS_STATES.has(runtimeState)) {
+    statusPill.classList.add("hidden");
+  }
   controls.appendChild(statusPill);
-
-  const toggleBtn = document.createElement("button");
-  toggleBtn.type = "button";
-  toggleBtn.dataset.role = "toggle-btn";
-  toggleBtn.className = active ? "btn btn-sm btn-off" : "btn btn-sm btn-run";
-  toggleBtn.textContent = active ? "Off" : "Run";
-  toggleBtn.addEventListener("click", async (event) => {
-    event.stopPropagation();
-    await toggleActionRunState(action.id);
-  });
-  controls.appendChild(toggleBtn);
 
   const editBtn = document.createElement("button");
   editBtn.type = "button";
-  editBtn.className = "btn-icon";
+  editBtn.className = "btn-icon row-secondary-btn";
   editBtn.title = "Edit action";
   editBtn.setAttribute("aria-label", `Edit action ${action.name}`);
   editBtn.textContent = "✎";
@@ -495,7 +647,7 @@ function renderActionRow(action) {
 
   const delBtn = document.createElement("button");
   delBtn.type = "button";
-  delBtn.className = "btn-icon btn-icon-danger";
+  delBtn.className = "btn-icon btn-icon-danger row-secondary-btn";
   delBtn.title = "Delete action";
   delBtn.setAttribute("aria-label", `Delete action ${action.name}`);
   delBtn.textContent = "🗑";
@@ -509,9 +661,35 @@ function renderActionRow(action) {
   });
   controls.appendChild(delBtn);
 
+  const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
+  toggleBtn.dataset.role = "toggle-btn";
+  toggleBtn.className = active ? "btn btn-sm btn-off btn-row-toggle" : "btn btn-sm btn-run btn-row-toggle";
+  toggleBtn.textContent = active ? "Off" : "Run";
+  toggleBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    await toggleActionRunState(action.id);
+  });
+  controls.appendChild(toggleBtn);
+
   row.appendChild(body);
   row.appendChild(controls);
   return row;
+}
+
+function createOverflowMenuItem(label, onClick, { disabled = false, danger = false } = {}) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = danger ? "overflow-menu-item is-danger" : "overflow-menu-item";
+  item.setAttribute("role", "menuitem");
+  item.textContent = label;
+  item.disabled = disabled;
+  item.addEventListener("click", (event) => {
+    event.stopPropagation();
+    closeOpenOverflowMenu();
+    onClick();
+  });
+  return item;
 }
 
 function renderSectionCard(section, index, totalCount) {
@@ -554,7 +732,8 @@ function renderSectionCard(section, index, totalCount) {
   const countBadge = document.createElement("span");
   countBadge.className = runningCount > 0 ? "section-count has-running" : "section-count";
   countBadge.dataset.role = "section-count";
-  countBadge.textContent = `${runningCount}/${actions.length} running`;
+  countBadge.textContent = `${runningCount}/${actions.length}`;
+  countBadge.title = `${runningCount} of ${actions.length} running`;
   titleRow.appendChild(countBadge);
 
   meta.appendChild(titleRow);
@@ -562,7 +741,13 @@ function renderSectionCard(section, index, totalCount) {
   if (section.description) {
     const desc = document.createElement("p");
     desc.className = "section-desc";
-    desc.textContent = section.description;
+    desc.title = section.description;
+    if (section.description.startsWith("Imported from ")) {
+      const rawPath = section.description.slice("Imported from ".length).trim();
+      desc.textContent = `Imported from ${formatMiddleTruncatedPath(rawPath)}`;
+    } else {
+      desc.textContent = section.description;
+    }
     meta.appendChild(desc);
   }
   headerMain.appendChild(meta);
@@ -580,9 +765,10 @@ function renderSectionCard(section, index, totalCount) {
 
   const stopAllBtn = document.createElement("button");
   stopAllBtn.type = "button";
+  stopAllBtn.dataset.role = "stop-all-btn";
   stopAllBtn.className = "btn btn-sm btn-off";
   stopAllBtn.textContent = "Stop All";
-  stopAllBtn.disabled = actions.length === 0;
+  stopAllBtn.disabled = runningCount === 0;
   stopAllBtn.addEventListener("click", () => stopAllInSection(section.id));
   controls.appendChild(stopAllBtn);
 
@@ -592,26 +778,6 @@ function renderSectionCard(section, index, totalCount) {
   addActionBtn.textContent = "+ Action";
   addActionBtn.addEventListener("click", () => openActionModal(section.id));
   controls.appendChild(addActionBtn);
-
-  const upBtn = document.createElement("button");
-  upBtn.type = "button";
-  upBtn.className = "btn-icon";
-  upBtn.title = "Move section up";
-  upBtn.setAttribute("aria-label", `Move section ${section.name} up`);
-  upBtn.textContent = "↑";
-  upBtn.disabled = index === 0;
-  upBtn.addEventListener("click", () => moveSection(index, -1));
-  controls.appendChild(upBtn);
-
-  const downBtn = document.createElement("button");
-  downBtn.type = "button";
-  downBtn.className = "btn-icon";
-  downBtn.title = "Move section down";
-  downBtn.setAttribute("aria-label", `Move section ${section.name} down`);
-  downBtn.textContent = "↓";
-  downBtn.disabled = index === totalCount - 1;
-  downBtn.addEventListener("click", () => moveSection(index, 1));
-  controls.appendChild(downBtn);
 
   const linkedSourcePath =
     section.source_path ||
@@ -629,32 +795,67 @@ function renderSectionCard(section, index, totalCount) {
     controls.appendChild(rescanBtn);
   }
 
-  const editBtn = document.createElement("button");
-  editBtn.type = "button";
-  editBtn.className = "btn-icon";
-  editBtn.title = "Edit section";
-  editBtn.setAttribute("aria-label", `Edit section ${section.name}`);
-  editBtn.textContent = "✎";
-  editBtn.addEventListener("click", () => openSectionModal(section));
-  controls.appendChild(editBtn);
+  const menuWrap = document.createElement("div");
+  menuWrap.className = "overflow-menu-wrap";
 
-  const delBtn = document.createElement("button");
-  delBtn.type = "button";
-  delBtn.className = "btn-icon btn-icon-danger";
-  delBtn.title = "Delete section";
-  delBtn.setAttribute("aria-label", `Delete section ${section.name}`);
-  delBtn.textContent = "🗑";
-  delBtn.addEventListener("click", () => {
-    openConfirmModal(
-      `Delete section "${section.name}" and all ${actions.length} action(s) inside it?`,
-      async () => {
-        await apiRequest(`/api/sections/${section.id}`, { method: "DELETE" });
-        showToast(`Deleted section "${section.name}"`, "success");
-        await loadSections();
-      }
-    );
+  const menuBtn = document.createElement("button");
+  menuBtn.type = "button";
+  menuBtn.className = "btn-icon overflow-menu-trigger";
+  menuBtn.title = "Section options";
+  menuBtn.setAttribute("aria-label", `More options for section ${section.name}`);
+  menuBtn.setAttribute("aria-haspopup", "menu");
+  menuBtn.setAttribute("aria-expanded", "false");
+  menuBtn.textContent = "⋯";
+
+  const popover = document.createElement("div");
+  popover.className = "overflow-menu-popover hidden";
+  popover.setAttribute("role", "menu");
+
+  popover.appendChild(
+    createOverflowMenuItem("Move Up", () => moveSection(index, -1), { disabled: index === 0 })
+  );
+  popover.appendChild(
+    createOverflowMenuItem("Move Down", () => moveSection(index, 1), {
+      disabled: index === totalCount - 1,
+    })
+  );
+  popover.appendChild(createOverflowMenuItem("Edit Section", () => openSectionModal(section)));
+
+  const divider = document.createElement("div");
+  divider.className = "overflow-menu-divider";
+  popover.appendChild(divider);
+
+  popover.appendChild(
+    createOverflowMenuItem(
+      "Delete Section",
+      () => {
+        openConfirmModal(
+          `Delete section "${section.name}" and all ${actions.length} action(s) inside it?`,
+          async () => {
+            await apiRequest(`/api/sections/${section.id}`, { method: "DELETE" });
+            showToast(`Deleted section "${section.name}"`, "success");
+            await loadSections();
+          }
+        );
+      },
+      { danger: true }
+    )
+  );
+
+  menuBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const isAlreadyOpen = state.openMenuEl === popover;
+    closeOpenOverflowMenu();
+    if (!isAlreadyOpen) {
+      popover.classList.remove("hidden");
+      menuBtn.setAttribute("aria-expanded", "true");
+      state.openMenuEl = popover;
+    }
   });
-  controls.appendChild(delBtn);
+
+  menuWrap.appendChild(menuBtn);
+  menuWrap.appendChild(popover);
+  controls.appendChild(menuWrap);
 
   header.appendChild(headerMain);
   header.appendChild(controls);
@@ -678,8 +879,13 @@ function renderSectionCard(section, index, totalCount) {
 }
 
 function renderSections() {
+  closeOpenOverflowMenu();
   const scrollTop = el.sectionsContainer.scrollTop;
-  el.sectionsContainer.innerHTML = "";
+  el.sectionsContainer.replaceChildren();
+
+  if (el.sectionsTotalCount) {
+    el.sectionsTotalCount.textContent = String(state.sections.length);
+  }
 
   if (state.sections.length === 0) {
     const empty = document.createElement("div");
@@ -704,6 +910,12 @@ function refreshActionRuntimeUI(actionId) {
   const runtimeState = runtime?.state || "STOPPED";
   const active = ACTIVE_STATES.has(runtimeState);
 
+  const dot = row.querySelector('[data-role="status-dot"]');
+  if (dot) {
+    dot.className = statusDotClassName(runtimeState);
+    dot.title = runtimeState === "EXTERNAL_RUNNING" ? formatExternalTooltip(runtime) : runtimeState;
+  }
+
   const pill = row.querySelector('[data-role="status-pill"]');
   if (pill) {
     updateStatusPillElement(pill, runtimeState, runtime);
@@ -711,7 +923,7 @@ function refreshActionRuntimeUI(actionId) {
 
   const toggleBtn = row.querySelector('[data-role="toggle-btn"]');
   if (toggleBtn) {
-    toggleBtn.className = active ? "btn btn-sm btn-off" : "btn btn-sm btn-run";
+    toggleBtn.className = active ? "btn btn-sm btn-off btn-row-toggle" : "btn btn-sm btn-run btn-row-toggle";
     toggleBtn.textContent = active ? "Off" : "Run";
   }
 }
@@ -725,7 +937,12 @@ function refreshSectionCounts() {
     const badge = card.querySelector('[data-role="section-count"]');
     if (badge) {
       badge.className = runningCount > 0 ? "section-count has-running" : "section-count";
-      badge.textContent = `${runningCount}/${actions.length} running`;
+      badge.textContent = `${runningCount}/${actions.length}`;
+      badge.title = `${runningCount} of ${actions.length} running`;
+    }
+    const stopAllBtn = card.querySelector('[data-role="stop-all-btn"]');
+    if (stopAllBtn) {
+      stopAllBtn.disabled = runningCount === 0;
     }
   }
 }
@@ -756,6 +973,8 @@ function refreshLogHeader() {
   const action = state.selectedActionId !== null ? getActionById(state.selectedActionId) : null;
   if (!action) {
     el.logActionName.textContent = "No action selected";
+    el.logActionName.title = "";
+    if (el.logActionDot) el.logActionDot.classList.add("hidden");
     el.logActionStatus.classList.add("hidden");
     el.btnClearLogs.disabled = true;
     return;
@@ -765,12 +984,21 @@ function refreshLogHeader() {
   const runtimeState = runtime?.state || "STOPPED";
   const isExternal = runtimeState === "EXTERNAL_RUNNING";
   el.logActionName.textContent = action.name;
-  el.logActionStatus.classList.remove("hidden");
-  el.logActionStatus.className = isExternal
-    ? "status-pill status-external_running"
-    : `status-pill status-${runtimeState}`;
-  el.logActionStatus.textContent = isExternal ? formatExternalStatusLabel(runtime) : runtimeState;
-  el.logActionStatus.title = isExternal ? formatExternalTooltip(runtime) : "";
+  el.logActionName.title = action.cwd ? `cwd: ${action.cwd}` : "";
+  if (el.logActionDot) {
+    el.logActionDot.className = statusDotClassName(runtimeState);
+    el.logActionDot.title = isExternal ? formatExternalTooltip(runtime) : runtimeState;
+  }
+  if (QUIET_STATUS_STATES.has(runtimeState)) {
+    el.logActionStatus.classList.add("hidden");
+  } else {
+    el.logActionStatus.classList.remove("hidden");
+    el.logActionStatus.className = isExternal
+      ? "status-pill status-external_running"
+      : `status-pill status-${runtimeState}`;
+    el.logActionStatus.textContent = isExternal ? formatExternalStatusLabel(runtime) : runtimeState;
+    el.logActionStatus.title = isExternal ? formatExternalTooltip(runtime) : "";
+  }
   el.btnClearLogs.disabled = false;
 }
 
@@ -1680,6 +1908,15 @@ async function scanRepositoryPath(repoPath) {
 function bindEvents() {
   el.btnNewSection.addEventListener("click", () => openSectionModal());
   el.btnImportRepo.addEventListener("click", () => openImportModal());
+  if (el.btnThemeToggle) {
+    el.btnThemeToggle.addEventListener("click", toggleTheme);
+  }
+
+  document.addEventListener("click", (event) => {
+    if (!state.openMenuEl) return;
+    if (event.target.closest(".overflow-menu-wrap")) return;
+    closeOpenOverflowMenu();
+  });
 
   for (const closeBtn of document.querySelectorAll("[data-close-modal]")) {
     closeBtn.addEventListener("click", () => {
@@ -1697,6 +1934,10 @@ function bindEvents() {
 
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if (state.openMenuEl) {
+      closeOpenOverflowMenu();
+      return;
+    }
     const openModals = Array.from(document.querySelectorAll(".modal-backdrop:not(.hidden)"));
     if (openModals.length === 0) return;
     // Close only the topmost visible modal (highest computed z-index; ties broken by last in DOM).
@@ -2001,6 +2242,7 @@ function bindEvents() {
 
 async function init() {
   cacheElements();
+  applyTheme(getStoredTheme());
   logViewer = new LogViewer(el.logViewport, {
     onStatusChange(actionId, runtime) {
       setRuntime(actionId, runtime);

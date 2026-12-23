@@ -1,5 +1,5 @@
-/* Standalone decoupled styles for the First-Run Setup modal and V2 prep slots.
- * Uses existing app.css custom properties with safe fallbacks so app.css stays untouched.
+/* Standalone decoupled styles for the First-Run Setup modal, tunnel helpers, and V2 prep slots.
+ * Uses design.md semantic tokens so both Dark and Light modes stay crisp.
  */
 
 .topbar-view-slot {
@@ -17,10 +17,10 @@
 }
 
 .setup-modal-intro {
-  margin: 0 0 14px;
-  font-size: 13px;
+  margin: 0 0 16px;
+  font-size: 12.5px;
   line-height: 1.5;
-  color: var(--text-muted, #94a3b8);
+  color: var(--text-secondary);
 }
 
 .setup-cards-grid {
@@ -39,10 +39,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--border, #2a3441);
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  background: var(--surface-alt, rgba(255, 255, 255, 0.03));
+  background: var(--bg-input);
 }
 
 .setup-card-head {
@@ -55,14 +55,14 @@
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: var(--text, #e2e8f0);
+  color: var(--text-primary);
 }
 
 .setup-card-desc {
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--text-muted, #94a3b8);
+  color: var(--text-secondary);
   flex: 1;
 }
 
@@ -70,41 +70,43 @@
   display: inline-flex;
   align-items: center;
   width: fit-content;
-  padding: 2px 8px;
-  border-radius: 999px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
   font-size: 11px;
-  font-weight: 600;
-  border: 1px solid var(--border, #2a3441);
-  color: var(--text-muted, #94a3b8);
+  font-weight: 500;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
 }
 
 .setup-status-pill.is-ready {
-  color: #4ade80;
-  border-color: rgba(74, 222, 128, 0.35);
-  background: rgba(74, 222, 128, 0.1);
+  color: var(--status-running-fg);
+  border-color: var(--status-running-border);
+  background: var(--status-running-bg);
 }
 
 .setup-status-pill.is-warn {
-  color: #fbbf24;
-  border-color: rgba(251, 191, 36, 0.35);
-  background: rgba(251, 191, 36, 0.1);
+  color: var(--status-oneshot-fg);
+  border-color: var(--status-oneshot-border);
+  background: var(--status-oneshot-bg);
 }
 
 .setup-cmd-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border, #2a3441);
-  background: var(--bg-deep, rgba(0, 0, 0, 0.25));
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-recessed);
 }
 
 .setup-cmd-code {
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.45;
   word-break: break-all;
-  color: var(--text, #e2e8f0);
+  color: var(--text-primary);
 }
 
 .setup-card-actions {
@@ -132,29 +134,29 @@
   gap: 10px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid var(--border, #2a3441);
-  background: var(--surface-alt, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
   margin-top: 8px;
 }
 
 .tunnel-helper-text {
   font-size: 12px;
-  color: var(--text-muted, #94a3b8);
+  color: var(--text-secondary);
 }
 
 .tunnel-named-details {
   margin-top: 10px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid var(--border, #2a3441);
-  background: var(--surface-alt, rgba(255, 255, 255, 0.02));
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
 }
 
 .tunnel-named-summary {
   cursor: pointer;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--text, #e2e8f0);
+  font-weight: 500;
+  color: var(--text-primary);
 }
 
 .tunnel-named-body {
@@ -171,8 +173,8 @@
   margin-top: 10px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid var(--border, #2a3441);
-  background: var(--surface-alt, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
 }
 
 .tunnel-ts-row {

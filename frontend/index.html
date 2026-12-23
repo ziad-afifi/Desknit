@@ -7,53 +7,79 @@
   <link rel="stylesheet" href="/css/app.css">
   <link rel="stylesheet" href="/css/setup_modal.css">
   <link rel="stylesheet" href="/css/tour.css">
+  <script>
+    (function () {
+      try {
+        var t = window.localStorage.getItem("desknit-theme");
+        document.documentElement.dataset.theme = t === "light" ? "light" : "dark";
+      } catch (e) {
+        document.documentElement.dataset.theme = "dark";
+      }
+    })();
+  </script>
 </head>
 <body>
   <header class="topbar" aria-label="Desknit top bar">
-    <div class="topbar-brand">
-      <svg class="brand-mark" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
-        <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"></rect>
-        <circle cx="9" cy="12" r="2.2" fill="currentColor"></circle>
-        <circle cx="15" cy="12" r="2.2" fill="currentColor"></circle>
-        <line x1="11.2" y1="12" x2="12.8" y2="12" stroke="currentColor" stroke-width="2"></line>
-      </svg>
-      <span class="brand-title">Desknit</span>
-    </div>
-    <div id="topbar-view-slot" class="topbar-view-slot" aria-hidden="true"></div>
-
-    <div class="telemetry-strip" role="status" aria-live="polite" aria-label="System telemetry">
-      <span class="telemetry-item" id="telemetry-cpu">CPU --%</span>
-      <span class="telemetry-item" id="telemetry-ram">RAM -- / -- GB (--%)</span>
-      <span class="telemetry-item" id="telemetry-temp">Temp N/A</span>
+    <div class="topbar-left">
+      <div class="topbar-brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"></rect>
+          <circle cx="9" cy="12" r="2.2" fill="currentColor"></circle>
+          <circle cx="15" cy="12" r="2.2" fill="currentColor"></circle>
+          <line x1="11.2" y1="12" x2="12.8" y2="12" stroke="currentColor" stroke-width="2"></line>
+        </svg>
+        <span class="brand-title">Desknit</span>
+      </div>
+      <div id="topbar-view-slot" class="topbar-view-slot" aria-hidden="true"></div>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <div class="telemetry-strip" role="status" aria-live="polite" aria-label="System telemetry">
+        <span class="telemetry-item" id="telemetry-cpu">CPU --%</span>
+        <span class="telemetry-sep" aria-hidden="true">·</span>
+        <span class="telemetry-item" id="telemetry-ram">RAM -- / -- GB (--%)</span>
+        <span class="telemetry-sep telemetry-sep-temp" aria-hidden="true">·</span>
+        <span class="telemetry-item telemetry-temp" id="telemetry-temp">Temp N/A</span>
+      </div>
     </div>
 
     <div class="topbar-actions">
-      <button type="button" class="btn btn-secondary" id="btn-new-section">+ New Section</button>
-      <button type="button" class="btn btn-primary" id="btn-import-repo" data-tour="import-repo">Import Repo</button>
-      <button type="button" class="btn btn-secondary" id="btn-yaml-io" aria-haspopup="dialog" aria-controls="yaml-modal">YAML</button>
-      <button type="button" class="btn btn-secondary btn-approvals" id="btn-approvals" aria-haspopup="dialog" aria-controls="approvals-modal">
-        <span>Approvals</span>
-        <span class="approvals-badge" id="approvals-badge">0</span>
-      </button>
-      <button type="button" class="btn btn-secondary btn-activity" id="btn-activity" aria-haspopup="dialog" aria-controls="activity-modal">
-        <span>Activity</span>
-      </button>
-      <button type="button" class="btn btn-secondary btn-network" id="btn-network" data-tour="settings" aria-haspopup="dialog" aria-controls="network-modal">
-        <span class="status-dot net-dot-OFF" id="network-status-dot" aria-hidden="true"></span>
-        <span>Agent &amp; Net</span>
-      </button>
-      <button type="button" class="btn-icon" id="btn-replay-tour" title="Replay quick tour" aria-label="Replay quick tour">?</button>
-      <div class="llm-controls" data-tour="llm-controls" role="group" aria-label="LLM controls">
-        <span class="llm-state-pill llm-state-OFF" id="llm-state-pill" title="LLM status">
-          <span class="status-dot llm-dot-OFF" id="llm-state-dot" aria-hidden="true"></span>
-          <span id="llm-state-text">OFF</span>
-        </span>
-        <button type="button" class="btn btn-sm btn-secondary" id="btn-llm-toggle">Start</button>
-        <button type="button" class="btn btn-sm btn-run hidden" id="btn-llm-wake">Wake</button>
-        <label class="llm-autowake-pill hidden" id="llm-autowake-wrap" for="llm-autowake-toggle" title="Auto-wake local Ollama when an agent calls Desknit">
-          <input type="checkbox" id="llm-autowake-toggle">
-          <span>Auto-Wake</span>
-        </label>
+      <nav class="topbar-nav" aria-label="Workspace navigation">
+        <button type="button" class="btn btn-nav" id="btn-yaml-io" aria-haspopup="dialog" aria-controls="yaml-modal">YAML</button>
+        <button type="button" class="btn btn-nav btn-approvals" id="btn-approvals" aria-haspopup="dialog" aria-controls="approvals-modal">
+          <span>Approvals</span>
+          <span class="approvals-badge" id="approvals-badge">0</span>
+        </button>
+        <button type="button" class="btn btn-nav btn-activity" id="btn-activity" aria-haspopup="dialog" aria-controls="activity-modal">
+          <span>Activity</span>
+        </button>
+        <button type="button" class="btn btn-nav btn-network" id="btn-network" data-tour="settings" aria-haspopup="dialog" aria-controls="network-modal">
+          <span class="status-dot net-dot-OFF" id="network-status-dot" aria-hidden="true"></span>
+          <span>Agent &amp; Net</span>
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-import-repo" data-tour="import-repo">Import Repo</button>
+      </nav>
+
+      <span class="topbar-divider topbar-divider-util" aria-hidden="true"></span>
+
+      <div class="topbar-utility">
+        <div class="llm-controls" data-tour="llm-controls" role="group" aria-label="LLM controls">
+          <span class="llm-state-pill llm-state-OFF" id="llm-state-pill" title="LLM status">
+            <span class="status-dot llm-dot-OFF" id="llm-state-dot" aria-hidden="true"></span>
+            <span id="llm-state-text">OFF</span>
+          </span>
+          <button type="button" class="btn btn-llm-action" id="btn-llm-toggle">Start</button>
+          <button type="button" class="btn btn-sm btn-run hidden" id="btn-llm-wake">Wake</button>
+          <label class="llm-autowake-pill hidden" id="llm-autowake-wrap" for="llm-autowake-toggle" title="Auto-wake local Ollama when an agent calls Desknit">
+            <input type="checkbox" id="llm-autowake-toggle">
+            <span>Auto-Wake</span>
+          </label>
+        </div>
+        <button type="button" class="btn-icon" id="btn-theme-toggle" title="Toggle Light / Dark theme" aria-label="Toggle Light or Dark theme">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn-icon" id="btn-replay-tour" title="Replay quick tour" aria-label="Replay quick tour">?</button>
         <button type="button" class="btn-icon llm-settings-btn" id="btn-llm-settings" title="LLM &amp; workspace settings" aria-label="LLM and workspace settings">⚙</button>
         <button type="button" class="btn btn-sm btn-secondary" id="btn-toggle-chat" aria-expanded="false" aria-controls="chat-drawer">Chat</button>
       </div>
@@ -62,6 +88,13 @@
 
   <main class="workspace">
     <section class="pane pane-sections" data-tour="sections" aria-label="Quick action sections">
+      <div class="pane-header">
+        <div class="pane-header-title">
+          <span class="pane-title">Sections</span>
+          <span class="pane-count" id="sections-total-count">0</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" id="btn-new-section">+ New Section</button>
+      </div>
       <div class="pane-body" id="sections-container">
         <div class="empty-state">Loading sections…</div>
       </div>
@@ -72,6 +105,7 @@
 
       <div class="log-toolbar">
         <div class="log-toolbar-title">
+          <span id="log-action-dot" class="status-dot dot-STOPPED hidden" aria-hidden="true"></span>
           <span id="log-action-name" class="log-action-name">No action selected</span>
           <span id="log-action-status" class="status-pill status-STOPPED hidden">STOPPED</span>
         </div>
@@ -92,7 +126,14 @@
       </div>
 
       <div class="log-viewport" id="log-viewport" role="log" aria-live="off">
-        <div class="log-empty">Select an action or click Run to stream live output.</div>
+        <div class="log-empty">
+          <svg class="log-empty-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5"></polyline>
+            <line x1="12" y1="19" x2="20" y2="19"></line>
+          </svg>
+          <div class="log-empty-title">No action selected</div>
+          <div class="log-empty-hint">Select an action on the left or press Run to stream live output.</div>
+        </div>
       </div>
     </section>
   </main>
@@ -163,10 +204,6 @@
             <label for="action-start-cmd">Start Command <span class="req">*</span></label>
             <input type="text" id="action-start-cmd" class="input mono" required placeholder="e.g. npm run dev">
           </div>
-          <div class="field">
-            <label for="action-stop-cmd">Stop Command</label>
-            <input type="text" id="action-stop-cmd" class="input mono" placeholder="Optional (default kills process tree)">
-          </div>
         </div>
         <div id="action-chain-fields" class="action-mode-panel hidden">
           <p class="field-hint">Steps run sequentially in order. Stops immediately if any step exits non-zero; if the final step stays running, click Off to stop it.</p>
@@ -177,22 +214,30 @@
         </div>
         <div class="field">
           <label for="action-cwd">Working Directory <span class="req">*</span></label>
-          <div class="input-group">
+          <div class="input-group input-group-attached">
             <input type="text" id="action-cwd" class="input mono" required placeholder="/path/to/project">
             <button type="button" class="btn btn-secondary hidden" id="btn-action-browse-cwd">Browse…</button>
           </div>
         </div>
         <div class="field">
           <label for="action-env-vars">Environment Variables (KEY=VALUE per line)</label>
-          <textarea id="action-env-vars" class="input mono textarea" rows="3" placeholder="NODE_ENV=development&#10;PORT=3000"></textarea>
+          <textarea id="action-env-vars" class="input mono textarea textarea-env" rows="3" placeholder="NODE_ENV=development&#10;PORT=3000"></textarea>
+        </div>
+        <div class="form-divider">
+          <span>Optional</span>
+        </div>
+        <div class="field">
+          <label for="action-stop-cmd">Stop Command</label>
+          <input type="text" id="action-stop-cmd" class="input mono" placeholder="Optional (default kills process tree)">
         </div>
         <div class="field">
           <label for="action-status-cmd">Status Command</label>
           <input type="text" id="action-status-cmd" class="input mono" placeholder="Optional health check command">
         </div>
-        <label class="checkbox-inline" for="action-one-shot">
+        <label class="checkbox-inline checkbox-with-hint" for="action-one-shot">
           <input type="checkbox" id="action-one-shot">
-          <span>One-shot task (exits after completion)</span>
+          <span>One-shot task</span>
+          <span class="checkbox-hint">Exits automatically after completion</span>
         </label>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-close-modal="action-modal">Cancel</button>
@@ -510,15 +555,15 @@
   <div class="modal-backdrop hidden" id="network-modal" role="dialog" aria-modal="true" aria-labelledby="network-modal-title">
     <div class="modal modal-lg">
       <div class="modal-header">
-        <div class="net-modal-head">
-          <h2 id="network-modal-title">Agent Channel &amp; Network</h2>
-          <div class="net-tabs" role="tablist" aria-label="Network settings tabs">
-            <button type="button" role="tab" class="net-tab is-active" id="net-tab-tokens" aria-selected="true" aria-controls="net-panel-tokens">Tokens &amp; MCP</button>
-            <button type="button" role="tab" class="net-tab" id="net-tab-lan" aria-selected="false" aria-controls="net-panel-lan">LAN Access</button>
-            <button type="button" role="tab" class="net-tab" id="net-tab-tunnel" aria-selected="false" aria-controls="net-panel-tunnel">Remote Tunnel</button>
-          </div>
-        </div>
+        <h2 id="network-modal-title">Agent Channel &amp; Network</h2>
         <button type="button" class="btn-icon" data-close-modal="network-modal" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="net-tabs-bar">
+        <div class="net-tabs" role="tablist" aria-label="Network settings tabs">
+          <button type="button" role="tab" class="net-tab is-active" id="net-tab-tokens" aria-selected="true" aria-controls="net-panel-tokens">Tokens &amp; MCP</button>
+          <button type="button" role="tab" class="net-tab" id="net-tab-lan" aria-selected="false" aria-controls="net-panel-lan">LAN Access</button>
+          <button type="button" role="tab" class="net-tab" id="net-tab-tunnel" aria-selected="false" aria-controls="net-panel-tunnel">Remote Tunnel</button>
+        </div>
       </div>
       <div class="modal-body net-modal-body">
         <div id="net-desktop-only-notice" class="net-callout net-callout-warn hidden" role="alert">
@@ -534,7 +579,7 @@
               </div>
               <div class="net-token-actions">
                 <button type="button" class="btn btn-sm btn-secondary" id="btn-token-local-copy">Copy</button>
-                <button type="button" class="btn btn-sm btn-danger" id="btn-token-local-regen">Regenerate</button>
+                <button type="button" class="btn btn-sm btn-danger-subtle" id="btn-token-local-regen">Regenerate</button>
               </div>
             </div>
             <div class="net-value-row">
@@ -560,7 +605,7 @@
               </div>
               <div class="net-token-actions">
                 <button type="button" class="btn btn-sm btn-secondary" id="btn-token-remote-copy">Copy</button>
-                <button type="button" class="btn btn-sm btn-danger" id="btn-token-remote-regen">Regenerate</button>
+                <button type="button" class="btn btn-sm btn-danger-subtle" id="btn-token-remote-regen">Regenerate</button>
               </div>
             </div>
             <div class="net-value-row">
@@ -584,20 +629,29 @@
                 <h3 class="net-card-title">MCP Server Setup</h3>
                 <p class="net-card-desc">Connect external AI agents via Streamable HTTP or local stdio.</p>
               </div>
-              <button type="button" class="btn btn-sm btn-secondary" id="btn-mcp-copy-config">Copy MCP Config</button>
             </div>
             <div class="net-kv-list">
               <div class="net-kv-row">
                 <span class="net-kv-key">Streamable HTTP</span>
-                <code class="mono net-inline-code" id="mcp-http-url">http://127.0.0.1:7740/mcp</code>
-                <span class="net-kv-note">(header: <code class="mono">X-Desknit-Token</code>)</span>
+                <div class="net-kv-val">
+                  <code class="mono net-inline-code" id="mcp-http-url">http://127.0.0.1:7740/mcp</code>
+                  <span class="net-kv-note">(header: <code class="mono">X-Desknit-Token</code>)</span>
+                </div>
               </div>
               <div class="net-kv-row">
                 <span class="net-kv-key">Stdio Command</span>
-                <code class="mono net-inline-code">python -m backend.mcp_server</code>
+                <div class="net-kv-val">
+                  <code class="mono net-inline-code">python -m backend.mcp_server</code>
+                </div>
               </div>
             </div>
-            <pre class="mono net-code-pre" id="mcp-config-snippet"></pre>
+            <div class="code-card">
+              <div class="code-card-header">
+                <span class="code-card-title mono">mcpServers.json</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-mcp-copy-config">Copy JSON</button>
+              </div>
+              <pre class="mono net-code-pre" id="mcp-config-snippet"></pre>
+            </div>
           </div>
         </section>
 
@@ -643,7 +697,7 @@
                 <h3 class="net-card-title">LAN Credentials</h3>
                 <p class="net-card-desc">Username: <code class="mono" id="lan-username-val">desknit-admin</code></p>
               </div>
-              <button type="button" class="btn btn-sm btn-danger" id="btn-lan-regen-creds">Regenerate Credentials</button>
+              <button type="button" class="btn btn-sm btn-danger-subtle" id="btn-lan-regen-creds">Regenerate Credentials</button>
             </div>
             <div id="lan-password-once" class="net-once-box hidden">
               <div class="net-once-head">
@@ -719,7 +773,7 @@
                 <div class="input-group">
                   <input type="password" id="tunnel-named-token-input" class="input mono" autocomplete="off" placeholder="Paste Cloudflare tunnel token">
                   <button type="button" class="btn btn-sm btn-secondary" id="btn-tunnel-save-token">Save Token</button>
-                  <button type="button" class="btn btn-sm btn-danger" id="btn-tunnel-clear-token">Clear Token</button>
+                  <button type="button" class="btn btn-sm btn-danger-subtle" id="btn-tunnel-clear-token">Clear Token</button>
                 </div>
                 <label class="checkbox-inline" for="tunnel-use-named-token">
                   <input type="checkbox" id="tunnel-use-named-token">
@@ -772,15 +826,27 @@
       </div>
       <div class="modal-body yaml-modal-body">
         <section id="yaml-panel-export" class="yaml-panel" role="tabpanel" aria-labelledby="yaml-tab-export">
-          <div class="net-callout net-callout-security" role="note">
-            Exports Sections, Actions, and Sequential Chains cleanly &mdash; API keys, tokens, and passwords are never included.
+          <div class="net-callout net-callout-security info-banner-accent" role="note">
+            <svg class="info-banner-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            </svg>
+            <span>Exports Sections, Actions, and Sequential Chains cleanly &mdash; API keys, tokens, and passwords are never included.</span>
           </div>
-          <div class="yaml-toolbar">
-            <button type="button" class="btn btn-sm btn-secondary" id="btn-yaml-refresh">Refresh</button>
-            <button type="button" class="btn btn-sm btn-secondary" id="btn-yaml-copy">Copy YAML</button>
-            <button type="button" class="btn btn-sm btn-primary" id="btn-yaml-download">Download actions.yaml</button>
+          <div class="code-card yaml-editor-card">
+            <div class="code-card-header yaml-toolbar">
+              <div class="code-card-meta">
+                <span class="code-card-title mono">actions.yaml</span>
+                <span class="badge badge-readonly">Read-only</span>
+              </div>
+              <div class="code-card-actions">
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-yaml-refresh">Refresh</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-yaml-copy">Copy YAML</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-yaml-download">Download</button>
+              </div>
+            </div>
+            <pre id="yaml-export-preview" class="mono yaml-code-pre"></pre>
           </div>
-          <pre id="yaml-export-preview" class="mono yaml-code-pre"></pre>
         </section>
 
         <section id="yaml-panel-import" class="yaml-panel hidden" role="tabpanel" aria-labelledby="yaml-tab-import">

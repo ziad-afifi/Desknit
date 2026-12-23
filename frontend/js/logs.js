@@ -5,22 +5,22 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 8000;
 
 const ANSI_FG_COLORS = Object.freeze({
-  30: "#4b5563",
-  31: "#f87171",
-  32: "#34d399",
-  33: "#fbbf24",
-  34: "#60a5fa",
-  35: "#c084fc",
-  36: "#22d3ee",
-  37: "#e5e7eb",
-  90: "#6b7280",
-  91: "#fca5a5",
-  92: "#6ee7b7",
-  93: "#fde68a",
-  94: "#93c5fd",
-  95: "#d8b4fe",
-  96: "#67e8f9",
-  97: "#f9fafb",
+  30: "var(--ansi-black)",
+  31: "var(--ansi-red)",
+  32: "var(--ansi-green)",
+  33: "var(--ansi-yellow)",
+  34: "var(--ansi-blue)",
+  35: "var(--ansi-magenta)",
+  36: "var(--ansi-cyan)",
+  37: "var(--ansi-white)",
+  90: "var(--ansi-bright-black)",
+  91: "var(--ansi-bright-red)",
+  92: "var(--ansi-bright-green)",
+  93: "var(--ansi-bright-yellow)",
+  94: "var(--ansi-bright-blue)",
+  95: "var(--ansi-bright-magenta)",
+  96: "var(--ansi-bright-cyan)",
+  97: "var(--ansi-bright-white)",
 });
 
 // Matches CSI sequences (\x1b[...<letter>) and OSC sequences (\x1b]...\x07 or \x1b]...\x1b\\).
@@ -132,7 +132,10 @@ export class LogViewer {
     if (actionId === null || actionId === undefined) {
       this.disconnect();
       this.entries = [];
-      this._renderEmpty("Select an action or click Run to stream live output.");
+      this._renderEmpty(
+        "No action selected",
+        "Select an action on the left or press Run to stream live output."
+      );
       return;
     }
 
@@ -283,12 +286,49 @@ export class LogViewer {
     return row;
   }
 
-  _renderEmpty(message) {
-    this.viewportEl.innerHTML = "";
+  _renderEmpty(title, hint = "") {
     const empty = document.createElement("div");
     empty.className = "log-empty";
-    empty.textContent = message;
-    this.viewportEl.appendChild(empty);
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(svgNS, "svg");
+    icon.setAttribute("class", "log-empty-icon");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("width", "24");
+    icon.setAttribute("height", "24");
+    icon.setAttribute("fill", "none");
+    icon.setAttribute("stroke", "currentColor");
+    icon.setAttribute("stroke-width", "1.5");
+    icon.setAttribute("stroke-linecap", "round");
+    icon.setAttribute("stroke-linejoin", "round");
+    icon.setAttribute("aria-hidden", "true");
+
+    const prompt = document.createElementNS(svgNS, "polyline");
+    prompt.setAttribute("points", "4 17 10 11 4 5");
+    icon.appendChild(prompt);
+
+    const cursor = document.createElementNS(svgNS, "line");
+    cursor.setAttribute("x1", "12");
+    cursor.setAttribute("y1", "19");
+    cursor.setAttribute("x2", "20");
+    cursor.setAttribute("y2", "19");
+    icon.appendChild(cursor);
+
+    empty.appendChild(icon);
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "log-empty-title";
+    titleEl.textContent = title;
+    empty.appendChild(titleEl);
+
+    if (hint) {
+      const hintEl = document.createElement("div");
+      hintEl.className = "log-empty-hint";
+      hintEl.textContent = hint;
+      empty.appendChild(hintEl);
+    }
+
+    this.viewportEl.replaceChildren(empty);
   }
 
   _renderAll() {
@@ -303,8 +343,7 @@ export class LogViewer {
     for (const entry of visible) {
       fragment.appendChild(this._createLineElement(entry));
     }
-    this.viewportEl.innerHTML = "";
-    this.viewportEl.appendChild(fragment);
+    this.viewportEl.replaceChildren(fragment);
     if (this.autoScroll) {
       this._scrollToBottom();
     }
@@ -322,7 +361,7 @@ export class LogViewer {
 
     const emptyPlaceholder = this.viewportEl.querySelector(".log-empty");
     if (emptyPlaceholder) {
-      this.viewportEl.innerHTML = "";
+      this.viewportEl.replaceChildren();
     }
 
     this.viewportEl.appendChild(this._createLineElement(entry));

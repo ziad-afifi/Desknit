@@ -1,12 +1,12 @@
-.dk-tour-ring{position:fixed;z-index:9998;pointer-events:none;border:2px solid var(--accent,#58a6ff);border-radius:8px;box-shadow:0 0 0 9999px rgba(0,0,0,.56)}
-.dk-tour-card{position:fixed;z-index:9999;width:min(320px,calc(100vw - 24px));padding:14px 16px;border:1px solid var(--border,#30363d);border-radius:10px;background:var(--bg-elevated,#161b22);color:var(--text-primary,#e6edf3);box-shadow:0 12px 32px rgba(0,0,0,.45);font-size:13px;line-height:1.45}
+.dk-tour-ring{position:fixed;z-index:9998;pointer-events:none;border:2px solid var(--accent-primary,#5E81F4);border-radius:8px;box-shadow:0 0 0 9999px var(--scrim,rgba(7,9,12,.72))}
+.dk-tour-card{position:fixed;z-index:9999;width:min(320px,calc(100vw - 24px));padding:14px 16px;border:1px solid var(--border-strong,#343B49);border-radius:10px;background:var(--bg-elevated,#181C24);color:var(--text-primary,#E6E8EC);box-shadow:var(--shadow-modal,0 16px 40px -12px rgba(7,9,12,.55));font-size:13px;line-height:1.45}
 .dk-tour-head,.dk-tour-actions,.dk-tour-nav{display:flex;align-items:center;gap:6px}
 .dk-tour-head,.dk-tour-actions{justify-content:space-between}
 .dk-tour-head{margin-bottom:6px}
 .dk-tour-title{margin:0;font-size:14px;font-weight:600}
-.dk-tour-count{color:var(--text-muted,#8b949e);font-size:11px;white-space:nowrap}
-.dk-tour-body{margin:0 0 12px;color:var(--text-secondary,#c9d1d9)}
-.dk-tour-btn{padding:5px 10px;border:1px solid var(--border,#30363d);border-radius:6px;background:none;color:inherit;font-size:12px;cursor:pointer}
+.dk-tour-count{color:var(--text-muted,#676F7E);font-size:11px;white-space:nowrap}
+.dk-tour-body{margin:0 0 12px;color:var(--text-secondary,#9AA1AE)}
+.dk-tour-btn{padding:5px 10px;border:1px solid var(--border-subtle,#232832);border-radius:6px;background:none;color:inherit;font-size:12px;cursor:pointer}
 .dk-tour-btn:disabled{opacity:.4;cursor:default}
-.dk-tour-skip{border-color:transparent;color:var(--text-muted,#8b949e)}
-.dk-tour-primary{border-color:var(--accent,#58a6ff);background:var(--accent,#58a6ff);color:#0d1117;font-weight:600}
+.dk-tour-skip{border-color:transparent;color:var(--text-muted,#676F7E)}
+.dk-tour-primary{border-color:var(--accent-primary,#5E81F4);background:var(--accent-primary,#5E81F4);color:var(--accent-fg,#F4F6FA);font-weight:600}
