@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,6 +19,27 @@ from backend.os_adapters import OSAdapter, get_os_adapter
 _SUBSCRIBER_QUEUE_MAXSIZE = 256
 _STREAM_READ_CHUNK_SIZE = 8192
 _ACTIVE_STATES = frozenset({"STARTING", "RUNNING"})
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_LOCAL_URL_RE = re.compile(
+    r"https?://(?:127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1\])(?::\d+)?(?:/[^\s\"'<>]*)?",
+    re.IGNORECASE,
+)
+
+
+def _extract_local_url(line: str) -> str | None:
+    """Extract and normalize the first local http(s) URL from a log line."""
+    clean = _ANSI_ESCAPE_RE.sub("", line)
+    match = _LOCAL_URL_RE.search(clean)
+    if not match:
+        return None
+    raw_url = match.group(0).rstrip(".,;:)]}'\"")
+    # Normalize wildcard/loopback IPv6 hosts so the URL opens cleanly across Linux and Windows.
+    return re.sub(
+        r"^(https?://)(?:0\.0\.0\.0|\[::1\])(?=[:/]|$)",
+        r"\g<1>127.0.0.1",
+        raw_url,
+        flags=re.IGNORECASE,
+    )
 
 
 def _utc_now_iso() -> str:
@@ -59,6 +81,7 @@ class _ActionRuntime:
     cwd: Path | None = None
     env_vars: dict[str, str] | None = None
     is_one_shot: bool = False
+    detected_url: str | None = None
 
 
 def _flatten_chain_steps(
@@ -167,6 +190,7 @@ class ProcessManager:
                 "started_at": runtime.started_at,
                 "ended_at": runtime.ended_at,
                 "external": None,
+                "detected_url": runtime.detected_url,
             }
         ext = self._external_states.get(action_id)
         if ext is not None:
@@ -179,6 +203,7 @@ class ProcessManager:
                 "started_at": None,
                 "ended_at": None,
                 "external": ext,
+                "detected_url": None,
             }
         if runtime is None:
             return {
@@ -190,6 +215,7 @@ class ProcessManager:
                 "started_at": None,
                 "ended_at": None,
                 "external": None,
+                "detected_url": None,
             }
         return {
             "type": "status",
@@ -200,6 +226,7 @@ class ProcessManager:
             "started_at": runtime.started_at,
             "ended_at": runtime.ended_at,
             "external": None,
+            "detected_url": runtime.detected_url,
         }
 
     def _publish(
@@ -231,6 +258,16 @@ class ProcessManager:
         subscribers = self._log_subscribers.get(action_id)
         if subscribers:
             self._publish(subscribers, entry)
+
+        if (
+            stream in {"stdout", "stderr"}
+            and runtime.state.value in _ACTIVE_STATES
+            and runtime.detected_url is None
+        ):
+            detected_url = _extract_local_url(entry["line"])
+            if detected_url is not None:
+                runtime.detected_url = detected_url
+                self._broadcast_status(action_id)
 
     def _broadcast_status(self, action_id: int) -> None:
         runtime = self._runtimes.get(action_id)
@@ -359,6 +396,7 @@ class ProcessManager:
         runtime = self._get_or_create_runtime(action_id)
         runtime.state = ActionState.STOPPED
         runtime.pid = None
+        runtime.detected_url = None
         runtime.ended_at = _utc_now_iso()
         self._append_log(
             action_id,
@@ -425,6 +463,7 @@ class ProcessManager:
 
         runtime.process = None
         runtime.pid = None
+        runtime.detected_url = None
         runtime.reader_tasks = []
         runtime.returncode = returncode
         runtime.ended_at = _utc_now_iso()
@@ -572,6 +611,7 @@ class ProcessManager:
                 runtime.pid = None
                 runtime.process = None
                 runtime.stop_cmd = None
+                runtime.detected_url = None
                 runtime.is_one_shot = True
                 runtime.state = ActionState.RUNNING
                 self._broadcast_status(action_id)
@@ -601,6 +641,7 @@ class ProcessManager:
             runtime.returncode = None
             runtime.ended_at = None
             runtime.pid = None
+            runtime.detected_url = None
             runtime.stop_cmd = (
                 stop_cmd.strip() if isinstance(stop_cmd, str) and stop_cmd.strip() else None
             )
@@ -662,6 +703,7 @@ class ProcessManager:
 
             proc = runtime.process
             runtime.stop_requested = True
+            runtime.detected_url = None
             self._append_log(action_id, "system", "--- Stopping action ---")
 
             stop_cmd = runtime.stop_cmd

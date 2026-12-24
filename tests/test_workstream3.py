@@ -77,7 +77,6 @@ def test_workstream3_docs_exist_with_required_links_and_guides() -> None:
         "X-Desknit-Token",
         "cloudflared",
         "tailscale",
-        "ROADMAP_V2.md",
     ):
         assert token in combined, f"Expected {token!r} in Workstream 3 documentation"
 

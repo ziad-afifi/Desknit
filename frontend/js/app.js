@@ -1,6 +1,7 @@
 import { createActivityController } from "/js/activity.js";
 import { createApprovalsController } from "/js/approvals.js";
 import { createChatController } from "/js/chat.js";
+import { copyText } from "/js/clipboard.js";
 import { LogViewer } from "/js/logs.js";
 import { createNetworkController } from "/js/network.js";
 import { createSetupController } from "/js/setup_modal.js";
@@ -566,6 +567,113 @@ function statusDotClassName(statusText) {
   return statusText === "EXTERNAL_RUNNING" ? "status-dot dot-external_running" : `status-dot dot-${statusText}`;
 }
 
+const WEB_URL_CATEGORIES = new Set(["preview", "frontend", "backend"]);
+
+function isValidPort(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num >= 1 && num <= 65535;
+}
+
+function resolveActionUrl(action, runtime) {
+  // 1. Live URL captured from stdout/stderr takes highest priority.
+  const detected = typeof runtime?.detected_url === "string" ? runtime.detected_url.trim() : "";
+  if (/^https?:\/\/\S+$/i.test(detected)) {
+    return detected;
+  }
+
+  // 2. Externally probed listening port.
+  const extPort = runtime?.external?.port;
+  if (extPort !== undefined && extPort !== null && isValidPort(extPort)) {
+    return `http://127.0.0.1:${Number(extPort)}`;
+  }
+
+  const cmd = String(action?.start_cmd ?? "");
+  const envVars = action?.env_vars && typeof action.env_vars === "object" ? action.env_vars : {};
+
+  // 3. Explicit port declared in start_cmd or env_vars.PORT.
+  const portPatterns = [
+    /(?:\s|^)(?:--port|-p)(?:=|\s+)(\d{1,5})(?=\s|$)/i,
+    /\bhttp\.server\s+(\d{1,5})(?=\s|$)/i,
+    /\brunserver\s+(?:[\w.\[\]:-]+:)?(\d{1,5})(?=\s|$)/i,
+    /(?:127\.0\.0\.1|localhost|0\.0\.0\.0):(\d{1,5})(?=[/\s"']|$)/i,
+  ];
+  for (const pattern of portPatterns) {
+    const match = cmd.match(pattern);
+    if (match && isValidPort(match[1])) {
+      return `http://127.0.0.1:${Number(match[1])}`;
+    }
+  }
+  const envPortRaw = String(envVars.PORT ?? "").trim();
+  if (/^\d{1,5}$/.test(envPortRaw) && isValidPort(envPortRaw)) {
+    return `http://127.0.0.1:${Number(envPortRaw)}`;
+  }
+
+  // 4. Known framework defaults strictly for web/preview long-running actions.
+  if (action?.is_one_shot || !WEB_URL_CATEGORIES.has(action?.category)) {
+    return null;
+  }
+  const defaultPorts = [
+    [/\bhttp\.server\b/i, 8000],
+    [/\buvicorn\b|\bmanage\.py\s+runserver\b/i, 8000],
+    [/\bflask\b/i, 5000],
+    [/\bvite\b/i, 5173],
+    [/\bnext\b/i, 3000],
+    [/\bastro\b/i, 4321],
+    [/\bnuxt\b/i, 3000],
+    [/\bparcel\b/i, 1234],
+  ];
+  for (const [pattern, port] of defaultPorts) {
+    if (pattern.test(cmd)) {
+      return `http://127.0.0.1:${port}`;
+    }
+  }
+  return null;
+}
+
+function buildGlobeIcon() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const circle = document.createElementNS(SVG_NS, "circle");
+  circle.setAttribute("cx", "12");
+  circle.setAttribute("cy", "12");
+  circle.setAttribute("r", "9");
+  svg.appendChild(circle);
+
+  const equator = document.createElementNS(SVG_NS, "line");
+  equator.setAttribute("x1", "3");
+  equator.setAttribute("y1", "12");
+  equator.setAttribute("x2", "21");
+  equator.setAttribute("y2", "12");
+  svg.appendChild(equator);
+
+  const meridian = document.createElementNS(SVG_NS, "path");
+  meridian.setAttribute("d", "M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18");
+  svg.appendChild(meridian);
+
+  return svg;
+}
+
+async function openExternalUrl(url) {
+  const cleanUrl = String(url ?? "").trim();
+  if (!/^https?:\/\/\S+$/i.test(cleanUrl)) {
+    return;
+  }
+  if (window.pywebview?.api?.open_url) {
+    await window.pywebview.api.open_url(cleanUrl);
+    return;
+  }
+  window.open(cleanUrl, "_blank", "noopener,noreferrer");
+}
+
 function renderActionRow(action) {
   const runtime = state.runtimes.get(action.id) || null;
   const runtimeState = runtime?.state || "STOPPED";
@@ -635,6 +743,73 @@ function renderActionRow(action) {
     statusPill.classList.add("hidden");
   }
   controls.appendChild(statusPill);
+
+  const actionUrl = resolveActionUrl(action, runtime);
+  const urlWrap = document.createElement("div");
+  urlWrap.className = actionUrl ? "url-menu-wrap" : "url-menu-wrap hidden";
+  urlWrap.dataset.role = "url-wrap";
+
+  const urlBtn = document.createElement("button");
+  urlBtn.type = "button";
+  urlBtn.className = active ? "btn-icon row-url-btn is-live" : "btn-icon row-url-btn row-secondary-btn";
+  urlBtn.dataset.role = "url-btn";
+  urlBtn.dataset.url = actionUrl || "";
+  urlBtn.title = actionUrl ? `Open or copy ${actionUrl}` : "Open or copy URL";
+  urlBtn.setAttribute("aria-label", `Open or copy URL for ${action.name}`);
+  urlBtn.setAttribute("aria-haspopup", "menu");
+  urlBtn.setAttribute("aria-expanded", "false");
+  urlBtn.appendChild(buildGlobeIcon());
+
+  const urlPopover = document.createElement("div");
+  urlPopover.className = "overflow-menu-popover url-menu-popover hidden";
+  urlPopover.setAttribute("role", "menu");
+
+  const urlHeader = document.createElement("div");
+  urlHeader.className = "url-menu-header mono";
+  urlHeader.dataset.role = "url-menu-label";
+  urlHeader.textContent = actionUrl || "";
+  urlHeader.title = actionUrl || "";
+  urlPopover.appendChild(urlHeader);
+
+  const urlDivider = document.createElement("div");
+  urlDivider.className = "overflow-menu-divider";
+  urlPopover.appendChild(urlDivider);
+
+  urlPopover.appendChild(
+    createOverflowMenuItem("Open in Browser", () => {
+      const currentUrl = urlBtn.dataset.url;
+      if (currentUrl) {
+        void openExternalUrl(currentUrl);
+      }
+    })
+  );
+  urlPopover.appendChild(
+    createOverflowMenuItem("Copy URL", async () => {
+      const currentUrl = urlBtn.dataset.url;
+      if (!currentUrl) return;
+      const ok = await copyText(currentUrl);
+      if (ok) {
+        showToast(`Copied ${currentUrl}`, "success");
+      } else {
+        showToast("Failed to copy URL", "error");
+      }
+    })
+  );
+
+  urlBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const isAlreadyOpen = state.openMenuEl === urlPopover;
+    closeOpenOverflowMenu();
+    if (!isAlreadyOpen) {
+      urlPopover.classList.remove("hidden");
+      urlBtn.setAttribute("aria-expanded", "true");
+      state.openMenuEl = urlPopover;
+    }
+  });
+
+  urlWrap.appendChild(urlBtn);
+  urlWrap.appendChild(urlPopover);
+  controls.appendChild(urlWrap);
 
   const editBtn = document.createElement("button");
   editBtn.type = "button";
@@ -928,6 +1103,24 @@ function refreshActionRuntimeUI(actionId) {
   if (toggleBtn) {
     toggleBtn.className = active ? "btn btn-sm btn-off btn-row-toggle" : "btn btn-sm btn-run btn-row-toggle";
     toggleBtn.textContent = active ? "Off" : "Run";
+  }
+
+  const action = getActionById(actionId);
+  const urlWrap = row.querySelector('[data-role="url-wrap"]');
+  if (urlWrap && action) {
+    const actionUrl = resolveActionUrl(action, runtime);
+    urlWrap.classList.toggle("hidden", !actionUrl);
+    const urlBtn = urlWrap.querySelector('[data-role="url-btn"]');
+    if (urlBtn) {
+      urlBtn.dataset.url = actionUrl || "";
+      urlBtn.title = actionUrl ? `Open or copy ${actionUrl}` : "Open or copy URL";
+      urlBtn.className = active ? "btn-icon row-url-btn is-live" : "btn-icon row-url-btn row-secondary-btn";
+    }
+    const urlLabel = urlWrap.querySelector('[data-role="url-menu-label"]');
+    if (urlLabel) {
+      urlLabel.textContent = actionUrl || "";
+      urlLabel.title = actionUrl || "";
+    }
   }
 }
 

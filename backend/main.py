@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from contextlib import asynccontextmanager, suppress
@@ -302,6 +303,18 @@ class PyWebViewBridge:
         if not result:
             return None
         return str(result[0])
+
+    def open_url(self, url: str) -> bool:
+        """Open a validated http/https URL in the user's default system browser."""
+        clean_url = str(url or "").strip()
+        parsed = urllib.parse.urlparse(clean_url)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            return False
+        try:
+            return bool(webbrowser.open(clean_url))
+        except Exception as exc:
+            logger.warning("Failed to open URL %s: %s", clean_url, exc)
+            return False
 
 
 def _wait_for_health(

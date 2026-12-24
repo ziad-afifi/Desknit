@@ -933,7 +933,12 @@ input[type="radio"] {
   display: flex;
   flex-direction: column;
   border-radius: 0 0 var(--radius-card) var(--radius-card);
-  overflow: hidden;
+  /* Overflow visible so row URL popovers on the last action are never clipped */
+  overflow: visible;
+}
+
+.section-actions > :last-child {
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
 }
 
 .section-card.is-collapsed .section-actions {
@@ -1122,6 +1127,33 @@ input[type="radio"] {
 .action-row:hover .row-secondary-btn,
 .action-row:focus-within .row-secondary-btn {
   opacity: 1;
+}
+
+.url-menu-wrap {
+  position: relative;
+}
+
+.row-url-btn.is-live {
+  opacity: 1;
+  color: var(--accent-primary);
+}
+
+.row-url-btn.is-live:hover:not(:disabled) {
+  color: var(--accent-hover);
+  background: var(--accent-subtle);
+}
+
+.url-menu-popover {
+  min-width: 210px;
+}
+
+.url-menu-header {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Status pills & crisp 6px status dots */

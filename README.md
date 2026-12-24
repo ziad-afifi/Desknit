@@ -77,7 +77,6 @@ Both scripts are non-destructive and never install boot autostart entries. Pass 
 - [docs/INSTALL.md](docs/INSTALL.md) — Step-by-step installation, SmartScreen guide, SHA-256 verification, and troubleshooting
 - [docs/TUNNELS_AND_AGENTS.md](docs/TUNNELS_AND_AGENTS.md) — REST API, MCP setup (`stdio` & HTTP), LAN QR pairing, and Cloudflare/Tailscale tunnels
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup, safety rules, and verification gates
-- [ROADMAP_V2.md](ROADMAP_V2.md) — Planned V2 features (*Orphan & Port Sweep* and *Live Agent Radar*)
 
 ## License
 

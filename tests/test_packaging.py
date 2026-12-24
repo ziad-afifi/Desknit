@@ -141,13 +141,9 @@ def test_install_windows_ps1_no_autostart() -> None:
 def test_docs_exist_and_cover_key_sections() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     contributing = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-    roadmap = REPO_ROOT / "ROADMAP_V2.md"
-
-    assert roadmap.is_file()
-    assert "Desknit V2" in roadmap.read_text(encoding="utf-8")
 
     for needle in ("install_ubuntu.sh", "install_windows.ps1", "actions.yaml", "cloudflared",
-                   "mcp_server", "ROADMAP_V2.md", "desknit-root-helper"):
+                   "mcp_server", "desknit-root-helper"):
         assert needle in readme, f"README.md missing reference to {needle}"
 
     for needle in ("pytest", "ruff", "node --check", "pathlib.Path", "innerHTML"):

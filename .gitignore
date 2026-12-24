@@ -45,3 +45,8 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# docs
+TETHER_SPEC.md
+ROADMAP_V2.md
+capabilities_copywriting.md
