@@ -4,6 +4,14 @@
 
 ---
 
+## Demo
+
+https://github.com/user-attachments/assets/a2081e20-3362-439e-920b-65f177e8d2a7
+
+![Desknit demo](desknit-demo-poster.png)
+
+A 43-second look at the cockpit, a live run, and the approval queue.
+
 ## Direct Download
 
 Download the latest stable release directly from GitHub:
