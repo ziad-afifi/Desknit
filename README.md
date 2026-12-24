@@ -4,6 +4,12 @@
 
 ---
 
+## Demo
+
+https://github.com/user-attachments/assets/a2081e20-3362-439e-920b-65f177e8d2a7
+
+A 43-second look at the cockpit, a live run, and the approval queue.
+
 ## Direct Download
 
 Download the latest stable release directly from GitHub:
@@ -70,6 +76,8 @@ Both scripts are non-destructive and never install boot autostart entries. Pass 
 - **Isolated remote tunnel (port `7741`):** Optional `cloudflared` / `tailscale` tunnels expose only `/api/health` and remote-token-gated `/api/v1/*` routes — Desktop UI, approvals, settings, and filesystem tools are physically unreachable.
 - **Zero boot autostart:** Desknit never creates systemd user services, cron jobs, `~/.config/autostart/` entries, Windows Startup shortcuts, or registry Run keys.
 
+---
+![Desknit demo](desknit-demo-poster.png)
 ---
 
 ## Documentation & Roadmap
